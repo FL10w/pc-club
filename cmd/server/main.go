@@ -16,12 +16,6 @@ import (
 	"myproject/internal/service"
 )
 
-type createUserReq struct {
-	Username string `json:"username"`
-	Email    string `json:"email"`
-	Password string `json:"password"`
-}
-
 type startSessionReq struct {
 	UserID          int64  `json:"user_id"`
 	PlaceID         int64  `json:"place_id"`
@@ -45,7 +39,7 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/users", handleUser(container))
+	registerUserRoutes(mux, container)
 	mux.HandleFunc("/api/sessions", handleSession(container))
 	mux.HandleFunc("/health", healthHandler)
 
@@ -75,31 +69,6 @@ func main() {
 		log.Fatalf("shutdown error: %v", err)
 	}
 	container.Pool.Close()
-}
-
-func handleUser(c *di.Container) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		var req createUserReq
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		user, err := c.UserUseCase.CreateUser(r.Context(), c.DB, req.Username, req.Email, req.Password)
-		if err != nil {
-			switch err {
-			case service.ErrUsernameTaken, service.ErrEmailTaken, service.ErrInvalidCredentials:
-				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
-			default:
-				http.Error(w, "internal server error", http.StatusInternalServerError)
-			}
-			return
-		}
-		json.NewEncoder(w).Encode(map[string]int64{"user_id": user.UserID})
-	}
 }
 
 func handleSession(c *di.Container) http.HandlerFunc {
