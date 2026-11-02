@@ -1,0 +1,14 @@
+# Binaries
+bin/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Test artifacts
+coverage.out
+
+# Secrets
+.env
