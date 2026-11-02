@@ -23,6 +23,7 @@ type Container struct {
 	SessionRepo    repository.SessionRepository
 	MoneyRepo      repository.MoneyRepository
 	UserUseCase    service.UserUseCase
+	BalanceUseCase service.BalanceUseCase
 	SessionUseCase service.SessionUseCase
 }
 
@@ -51,6 +52,7 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 		SessionRepo:    sessionRepo,
 		MoneyRepo:      moneyRepo,
 		UserUseCase:    service.NewUserUseCase(userRepo, auditRepo, cfg.BcryptCost),
+		BalanceUseCase: service.NewBalanceUseCase(userRepo, moneyRepo, auditRepo),
 		SessionUseCase: service.NewSessionUseCase(sessionRepo, userRepo, tariffRepo, zoneRepo, moneyRepo, auditRepo),
 	}, nil
 }

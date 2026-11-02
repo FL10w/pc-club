@@ -22,6 +22,13 @@ type createUserReq struct {
 	Password string `json:"password"`
 }
 
+// Keep the amount's original decimal representation. Converting it to float64
+// before validation would round money and accept scientific notation silently.
+type topUpReq struct {
+	Amount json.RawMessage `json:"amount"`
+	Method string          `json:"method"`
+}
+
 // userResponse keeps password hashes out of HTTP responses and represents a
 // nullable timestamp as JSON null or a timestamp instead of sql.NullTime.
 type userResponse struct {
@@ -55,11 +62,13 @@ func registerUserRoutes(mux *http.ServeMux, container *di.Container) {
 	mux.HandleFunc("PATCH /api/users/{id}", h.update)
 	mux.HandleFunc("DELETE /api/users/{id}", h.delete)
 	mux.HandleFunc("GET /api/users/{id}/balance", h.balance)
+	mux.HandleFunc("POST /api/users/{id}/balance/topups", h.topUp)
 
 	// Method-independent fallbacks preserve the JSON error format for 405s.
 	mux.HandleFunc("/api/users", userMethodNotAllowed("GET, HEAD, POST"))
 	mux.HandleFunc("/api/users/{id}", userMethodNotAllowed("DELETE, GET, HEAD, PATCH"))
 	mux.HandleFunc("/api/users/{id}/balance", userMethodNotAllowed("GET, HEAD"))
+	mux.HandleFunc("/api/users/{id}/balance/topups", userMethodNotAllowed("POST"))
 }
 
 func (h userHandlers) create(w http.ResponseWriter, r *http.Request) {
@@ -163,6 +172,38 @@ func (h userHandlers) balance(w http.ResponseWriter, r *http.Request) {
 	}{UserID: id, Balance: balance})
 }
 
+func (h userHandlers) topUp(w http.ResponseWriter, r *http.Request) {
+	id, ok := userIDFromRequest(w, r)
+	if !ok {
+		return
+	}
+	keys := r.Header.Values("Idempotency-Key")
+	if len(keys) != 1 {
+		writeUserJSONError(w, http.StatusBadRequest, "provide exactly one Idempotency-Key header")
+		return
+	}
+	var req topUpReq
+	if err := decodeUserJSON(w, r, &req); err != nil {
+		writeUserJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	amount := bytes.TrimSpace(req.Amount)
+	if len(amount) > 0 && amount[0] != '-' && (amount[0] < '0' || amount[0] > '9') {
+		writeUserJSONError(w, http.StatusBadRequest, "amount must be a JSON number")
+		return
+	}
+	result, err := h.container.BalanceUseCase.TopUp(r.Context(), h.container.DB, id, string(amount), req.Method, keys[0])
+	if err != nil {
+		writeUserServiceError(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if result.Replayed {
+		status = http.StatusOK
+	}
+	writeUserJSON(w, status, result)
+}
+
 func userIDFromRequest(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
@@ -225,6 +266,16 @@ func writeUserServiceError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, service.ErrInvalidUserID):
 		writeUserJSONError(w, http.StatusBadRequest, service.ErrInvalidUserID.Error())
+	case errors.Is(err, service.ErrInvalidPaymentReference):
+		writeUserJSONError(w, http.StatusBadRequest, service.ErrInvalidPaymentReference.Error())
+	case errors.Is(err, service.ErrInvalidTopUpAmount):
+		writeUserJSONError(w, http.StatusUnprocessableEntity, service.ErrInvalidTopUpAmount.Error())
+	case errors.Is(err, service.ErrInvalidPaymentMethod):
+		writeUserJSONError(w, http.StatusUnprocessableEntity, service.ErrInvalidPaymentMethod.Error())
+	case errors.Is(err, service.ErrBalanceLimitExceeded):
+		writeUserJSONError(w, http.StatusUnprocessableEntity, service.ErrBalanceLimitExceeded.Error())
+	case errors.Is(err, service.ErrPaymentReferenceConflict):
+		writeUserJSONError(w, http.StatusConflict, service.ErrPaymentReferenceConflict.Error())
 	case errors.Is(err, service.ErrInvalidCredentials):
 		writeUserJSONError(w, http.StatusUnprocessableEntity, service.ErrInvalidCredentials.Error())
 	case errors.Is(err, service.ErrUserNotFound):

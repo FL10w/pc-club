@@ -6,7 +6,7 @@
 pc-club/
 ├── cmd/server/
 │   ├── main.go              # точка входа, HTTP-сервер
-│   └── user_handlers.go     # HTTP-маршруты CRUD пользователей
+│   └── user_handlers.go     # HTTP-маршруты CRUD пользователей и пополнения
 ├── internal/
 │   ├── config/config.go      # конфигурация (POSTGRES_URL, BCRYPT_COST, SERVER_ADDR)
 │   ├── database/
@@ -23,6 +23,7 @@ pc-club/
 │   │   └── money_repository.go       # MoneyRepository (payments/balance_transactions/products)
 │   └── service/
 │       ├── user_usecase.go           # CRUD пользователей, bcrypt, аудит, чтение баланса
+│       ├── balance_usecase.go        # пополнение баланса, защита от повторного платежа
 │       └── session_usecase.go        # бизнес-логика сессий
 ├── SQL_Scripts/
 │   ├── create_comp_club.sql  # миграция схемы PostgreSQL (14 таблиц + MV)
@@ -38,7 +39,7 @@ pc-club/
 - **DI Container**: `internal/di/container.go` — единственный источник создания компонентов; зависимости передаются конструктором.
 - **DB abstraction**: `internal/database.DB` — интерфейс, покрывающий `Query`/`QueryRow`/`Exec`/`Begin`, чтобы можно было подменить БД в тестах.
 - **Transакции**: вызывающий код получает `database.DB` и может вызвать `Begin()` — слой репозиториев нейтрален к транзакциям.
-- **Аудит**: сервисный слой пишет записи в `audit_log` для `users` (создание, изменение, удаление) и `sessions` (старт/завершение) в той же транзакции, что и основное действие; `tariffs`/`reservations`/`products`/`discounts` аудируются триггерами БД (`write_audit_log`). Пароль и его хеш в аудит-JSON не попадают.
+- **Аудит**: сервисный слой пишет записи в `audit_log` для `users` (создание, изменение, удаление), `payments` (пополнение баланса) и `sessions` (старт/завершение) в той же транзакции, что и основное действие; `tariffs`/`reservations`/`products`/`discounts` аудируются триггерами БД (`write_audit_log`). Пароль и его хеш в аудит-JSON не попадают.
 
 ## Запуск
 
@@ -80,7 +81,7 @@ Go, указанная в `go.mod`.
 `password`. При изменении разрешены `username`, `email`, `password`, `status`;
 отсутствующие поля сохраняют прежние значения. Статус: `active` или `blocked`.
 Баланс доступен только для чтения: поле `balance` в запросах создания и
-изменения не принимается. Пополнение баланса относится к B03.
+изменения не принимается. Для пополнения используется отдельный маршрут B03.
 
 Логин содержит от 1 до 50 символов после обрезки пробелов по краям. Email
 проверяется по формату и ограничен 255 символами. Пароль содержит от 1 до 72
@@ -149,6 +150,89 @@ Invoke-RestMethod -Uri "$base/$userID"
 `user_repository.go` выполняет SQL через `database.DB`. Объекты соединяет
 `internal/di/container.go`.
 
+## B03: пополнение баланса с защитой от повторного платежа
+
+```http
+POST /api/users/5/balance/topups
+Content-Type: application/json
+Idempotency-Key: topup-2026-11-02-001
+
+{"amount":500.00,"method":"card"}
+```
+
+`amount` — положительное JSON-число, до двух знаков после точки, максимум
+`9999999999.99`. Строки (`"500"`), экспоненциальная запись (`5e2`), нулевая и
+отрицательная сумма не принимаются. `method` — `cash` или `card`: это способ
+оплаты, зарегистрированный сервером курсовой, без подключения к банковскому
+платёжному шлюзу. Поле `balance` напрямую не изменяется через HTTP.
+
+Обязательный заголовок `Idempotency-Key` — уникальный ключ **одного платежа**,
+не более 150 символов. Удобно использовать UUID. Повтор запроса с тем же ключом,
+пользователем, суммой и способом оплаты возвращает результат первого
+пополнения и не зачисляет деньги второй раз. Значения `500` и `500.00` считаются
+одной суммой. Для следующего платежа нужно создать новый ключ. Один и тот же
+ключ с другой суммой, способом оплаты или пользователем возвращает `409`.
+
+Первое пополнение возвращает `201`, повтор — `200`. Пример тела ответа:
+
+```json
+{
+  "payment_id": 12,
+  "transaction_id": 20,
+  "user_id": 5,
+  "amount": 500,
+  "balance_after": 500,
+  "replayed": false
+}
+```
+
+При повторе возвращаются прежние идентификаторы и `balance_after` первого
+платежа; `replayed` меняется на `true`. Если баланс позже изменился другой
+операцией, его текущее значение можно получить через
+`GET /api/users/5/balance`.
+
+Платёж в `payments`, проводка в `balance_transactions` и аудит сохраняются
+в одной транзакции. Баланс обновляет существующий триггер PostgreSQL при
+добавлении проводки. Поле `payments.external_reference` хранит ключ; уже
+существующее уникальное ограничение защищает также от одновременных повторов
+запроса. При ошибке транзакция откатывается целиком. Схему БД менять не нужно.
+
+| Статус | Причина |
+|---|---|
+| `400` | Некорректный ID, JSON или отсутствующий/некорректный `Idempotency-Key` |
+| `404` | Пользователь не найден |
+| `409` | Ключ уже использован для другого платежа |
+| `422` | Неподходящая сумма, способ оплаты или превышение предела баланса |
+| `500` | Внутренняя ошибка, изменения откатываются |
+
+### Проверка повторного запроса в PowerShell
+
+Подставьте ID существующего пользователя. Выполняйте эти запросы до удаления
+пользователя из примера B02: после появления платежа внешние ключи защищают
+его от удаления.
+
+```powershell
+$userID = 5
+$uri = "http://localhost:8080/api/users/$userID/balance/topups"
+$paymentHeaders = @{ 'Idempotency-Key' = [guid]::NewGuid().ToString() }
+$paymentBody = '{"amount":500.00,"method":"card"}'
+
+# Первый запрос: зачисляет 500, replayed = false (HTTP 201).
+Invoke-RestMethod -Method Post -Uri $uri -Headers $paymentHeaders -ContentType 'application/json' -Body $paymentBody
+
+# Повтор с тем же ключом: ещё 500 не начисляются, replayed = true (HTTP 200).
+Invoke-RestMethod -Method Post -Uri $uri -Headers $paymentHeaders -ContentType 'application/json' -Body $paymentBody
+
+# Тот же ключ с другой суммой: HTTP 409, баланс не меняется.
+Invoke-RestMethod -Method Post -Uri $uri -Headers $paymentHeaders -ContentType 'application/json' -Body '{"amount":700,"method":"card"}'
+
+# Текущий баланс.
+Invoke-RestMethod -Uri "http://localhost:8080/api/users/$userID/balance"
+
+# Для нового платежа создайте новый ключ.
+$paymentHeaders = @{ 'Idempotency-Key' = [guid]::NewGuid().ToString() }
+```
+
 ## Примеры запросов
 
 ```bash
@@ -171,19 +255,3 @@ curl -X POST http://localhost:8080/api/sessions \
 платежа (+ проводка для `balance`), поскольку схема требует через
 deferred-триггеры, что активная сессия имеет успешный платёж.
 
-## Тесты
-
-```bash
-go test ./...
-go vet ./...
-```
-
-Модульные тесты CRUD проверяют HTTP-маршруты, ошибки, валидацию и работу
-сервисов с транзакциями и аудитом через подменяемые зависимости. Для ручной
-проверки с PostgreSQL используйте PowerShell/curl-примеры выше; для других
-сценариев доступны данные `SQL_Scripts/demo_data.sql`.
-
-## Зависимости
-
-- `github.com/jackc/pgx/v5` — драйвер PostgreSQL
-- `golang.org/x/crypto/bcrypt` — хеширование паролей
