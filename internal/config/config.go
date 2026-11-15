@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 )
 
 // Config holds all application configuration.
@@ -22,8 +23,8 @@ func MustLoad() *Config {
 		ServerAddr:     getEnv("SERVER_ADDR", ":8080"),
 		AuditReadToken: os.Getenv("AUDIT_READ_TOKEN"),
 	}
-	if c.AuditReadToken != "" && len(c.AuditReadToken) < 32 {
-		panic("AUDIT_READ_TOKEN must contain at least 32 bytes")
+	if c.AuditReadToken != "" && (len(c.AuditReadToken) < 32 || strings.IndexFunc(c.AuditReadToken, func(r rune) bool { return r <= 32 || r >= 127 }) >= 0) {
+		panic("AUDIT_READ_TOKEN must contain at least 32 printable ASCII characters without whitespace")
 	}
 	return c
 }

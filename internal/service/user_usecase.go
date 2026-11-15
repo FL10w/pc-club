@@ -269,7 +269,7 @@ func userError(err error) error {
 			case "uq_users_email_ci":
 				return ErrEmailTaken
 			}
-		case "23503":
+		case "23503", "23001":
 			return ErrUserHasRelations
 		}
 	}

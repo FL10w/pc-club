@@ -2,6 +2,7 @@ package di
 
 import (
 	"context"
+	"fmt"
 
 	"myproject/internal/config"
 	"myproject/internal/database"
@@ -32,6 +33,8 @@ type Container struct {
 
 // NewContainer builds the full application dependency graph.
 func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
+	ctx, cancel := context.WithTimeout(ctx, database.StartupTimeout)
+	defer cancel()
 	pool, err := database.NewPool(ctx, cfg.PostgresURL)
 	if err != nil {
 		return nil, err
@@ -43,10 +46,15 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 	zoneRepo := repository.NewZoneRepository()
 	moneyRepo := repository.NewMoneyRepository()
 	auditRepo := repository.NewAuditRepository()
+	db := database.New(pool)
+	if err := auditRepo.VerifyFinancialAudit(ctx, db); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("financial audit is not ready: %w", err)
+	}
 
 	return &Container{
 		Config:         cfg,
-		DB:             database.New(pool),
+		DB:             db,
 		Pool:           pool,
 		UserRepo:       userRepo,
 		AuditRepo:      auditRepo,

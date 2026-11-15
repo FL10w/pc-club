@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 
 	"myproject/internal/database"
 	"myproject/internal/model"
@@ -11,7 +12,24 @@ import (
 type AuditRepository interface {
 	Log(ctx context.Context, db database.DB, log *model.AuditLog) error
 	ListFinancial(ctx context.Context, db database.DB, entity string, limit, offset int) ([]model.AuditLog, error)
+	VerifyFinancialAudit(ctx context.Context, db database.DB) error
 }
+
+const auditReadiness = `
+	SELECT COUNT(*) = 5 FROM (VALUES
+		('payments', 'trg_audit_payments', 'write_financial_audit', 29),
+		('balance_transactions', 'trg_audit_balance_transactions', 'write_financial_audit', 5),
+		('audit_log', 'trg_prepare_audit_entry', 'prepare_audit_entry', 7),
+		('audit_log', 'trg_protect_audit_history', 'protect_audit_history', 27),
+		('audit_log', 'trg_protect_audit_truncate', 'protect_audit_history', 34)
+	) expected(table_name, trigger_name, function_name, event_mask)
+	JOIN pg_catalog.pg_class c ON c.relname = expected.table_name
+	JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+	JOIN pg_catalog.pg_trigger t ON t.tgrelid = c.oid AND t.tgname = expected.trigger_name
+	JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid AND p.pronamespace = n.oid
+	WHERE t.tgenabled IN ('O', 'A') AND NOT t.tgisinternal
+	  AND t.tgtype = expected.event_mask AND p.proname = expected.function_name
+`
 
 const auditListFinancial = `
 	SELECT audit_id, entity_name, entity_id, operation,
@@ -33,6 +51,19 @@ type pgAuditRepository struct{}
 
 func NewAuditRepository() AuditRepository {
 	return &pgAuditRepository{}
+}
+
+// VerifyFinancialAudit prevents starting the new binary against an unmigrated
+// database, where financial row events would otherwise have no audit writer.
+func (r *pgAuditRepository) VerifyFinancialAudit(ctx context.Context, db database.DB) error {
+	var ready bool
+	if err := db.QueryRow(ctx, auditReadiness).Scan(&ready); err != nil {
+		return err
+	}
+	if !ready {
+		return errors.New("financial audit triggers are missing or disabled; apply SQL_Scripts/b11_financial_audit.sql")
+	}
+	return nil
 }
 
 // Log writes one audit row. JSONB columns accept raw JSON bytes; an empty

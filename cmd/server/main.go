@@ -38,13 +38,7 @@ func main() {
 		log.Fatalf("failed to initialize container: %v", err)
 	}
 
-	mux := http.NewServeMux()
-	registerUserRoutes(mux, container)
-	registerProductRoutes(mux, container)
-	registerOrderRoutes(mux, container)
-	registerAuditRoutes(mux, container)
-	mux.HandleFunc("/api/sessions", handleSession(container))
-	mux.HandleFunc("/health", healthHandler)
+	mux := newServerMux(container)
 
 	server := &http.Server{
 		Addr:         cfg.ServerAddr,
@@ -72,6 +66,19 @@ func main() {
 		log.Fatalf("shutdown error: %v", err)
 	}
 	container.Pool.Close()
+}
+
+// Use the production route registration in HTTP integration tests as well.
+func newServerMux(container *di.Container) *http.ServeMux {
+	mux := http.NewServeMux()
+	registerUserRoutes(mux, container)
+	registerProductRoutes(mux, container)
+	registerOrderRoutes(mux, container)
+	registerAuditRoutes(mux, container)
+	registerDocsRoutes(mux)
+	mux.HandleFunc("/api/sessions", handleSession(container))
+	mux.HandleFunc("/health", healthHandler)
+	return mux
 }
 
 func handleSession(c *di.Container) http.HandlerFunc {
