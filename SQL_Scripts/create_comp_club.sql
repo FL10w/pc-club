@@ -426,7 +426,7 @@ CREATE TABLE products (
     name           VARCHAR(120) NOT NULL,
     category       VARCHAR(60) NOT NULL,
     description    TEXT,
-    price          NUMERIC(12,2) NOT NULL CHECK (price > 0),
+    price          NUMERIC(12,2) NOT NULL CHECK (price >= 0),
     stock_quantity INTEGER NOT NULL DEFAULT 0 CHECK (stock_quantity >= 0),
     is_active      BOOLEAN NOT NULL DEFAULT TRUE,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1145,15 +1145,20 @@ GROUP BY fo.order_id, fo.user_id, fo.session_id, fo.status, fo.created_at;
 
 CREATE MATERIALIZED VIEW mv_daily_revenue AS
 SELECT
-    DATE_TRUNC('day', paid_at)::DATE AS revenue_date,
+    (paid_at AT TIME ZONE 'Europe/Moscow')::DATE AS revenue_date,
     purpose,
     method,
-    COUNT(*) AS payment_count,
-    SUM(amount)::NUMERIC(14,2) AS revenue_amount
+    COUNT(*) FILTER (WHERE status = 'succeeded') AS payment_count,
+    SUM(CASE WHEN status = 'succeeded' THEN amount ELSE 0.00::NUMERIC END) AS revenue_amount,
+    COUNT(*) AS gross_payment_count,
+    COUNT(*) FILTER (WHERE status = 'refunded') AS refunded_payment_count,
+    SUM(amount) AS gross_revenue_amount,
+    SUM(CASE WHEN status = 'refunded' THEN amount ELSE 0.00::NUMERIC END) AS refunded_revenue_amount
 FROM payments
-WHERE status = 'succeeded'
+WHERE status IN ('succeeded', 'refunded')
   AND purpose IN ('session', 'order')
-GROUP BY DATE_TRUNC('day', paid_at)::DATE, purpose, method;
+  AND paid_at IS NOT NULL
+GROUP BY (paid_at AT TIME ZONE 'Europe/Moscow')::DATE, purpose, method;
 
 CREATE UNIQUE INDEX uq_mv_daily_revenue_key
     ON mv_daily_revenue(revenue_date, purpose, method);

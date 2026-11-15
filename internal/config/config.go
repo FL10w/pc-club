@@ -8,17 +8,22 @@ import (
 
 // Config holds all application configuration.
 type Config struct {
-	PostgresURL string
-	BcryptCost  int
-	ServerAddr  string
+	PostgresURL    string
+	BcryptCost     int
+	ServerAddr     string
+	AuditReadToken string
 }
 
 // MustLoad loads configuration from environment variables and panics on error.
 func MustLoad() *Config {
 	c := &Config{
-		PostgresURL: getEnv("POSTGRES_URL", "postgres://user:password@localhost:5432/pcclub?sslmode=disable"),
-		BcryptCost:  mustInt("BCRYPT_COST", 10),
-		ServerAddr:  getEnv("SERVER_ADDR", ":8080"),
+		PostgresURL:    getEnv("POSTGRES_URL", "postgres://user:password@localhost:5432/pcclub?sslmode=disable"),
+		BcryptCost:     mustInt("BCRYPT_COST", 10),
+		ServerAddr:     getEnv("SERVER_ADDR", ":8080"),
+		AuditReadToken: os.Getenv("AUDIT_READ_TOKEN"),
+	}
+	if c.AuditReadToken != "" && len(c.AuditReadToken) < 32 {
+		panic("AUDIT_READ_TOKEN must contain at least 32 bytes")
 	}
 	return c
 }

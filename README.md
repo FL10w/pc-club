@@ -6,28 +6,38 @@
 pc-club/
 ├── cmd/server/
 │   ├── main.go              # точка входа, HTTP-сервер
-│   └── user_handlers.go     # HTTP-маршруты CRUD пользователей и пополнения
+│   ├── user_handlers.go     # HTTP-маршруты CRUD пользователей, баланса и истории
+│   ├── product_handlers.go  # HTTP-маршруты товаров и пополнения склада
+│   └── order_handlers.go    # HTTP-маршруты заказов и истории пользователя
 ├── internal/
 │   ├── config/config.go      # конфигурация (POSTGRES_URL, BCRYPT_COST, SERVER_ADDR)
 │   ├── database/
 │   │   ├── db.go             # интерфейс DB (пул/транзакция)
 │   │   └── pool.go           # создание pgxpool + ожидание готовности БД
 │   ├── di/container.go       # DI-контейнер, сборка зависимостей
-│   ├── model/entities.go     # модели БД (14 структур)
+│   ├── model/entities.go     # модели БД и составная модель OrderDetails
 │   ├── repository/
 │   │   ├── user_repository.go        # UserRepository
 │   │   ├── audit_repository.go       # AuditRepository (audit_log)
 │   │   ├── zone_repository.go        # ZoneRepository (zones/places/devices)
 │   │   ├── tariff_repository.go      # TariffRepository (tariffs/discounts)
 │   │   ├── session_repository.go     # SessionRepository (sessions/reservations)
-│   │   └── money_repository.go       # MoneyRepository (payments/balance_transactions/products)
+│   │   ├── money_repository.go       # MoneyRepository (payments/balance_transactions/products/orders)
+│   │   └── order_repository.go       # SQL заказов и позиций, реализация MoneyRepository
 │   └── service/
 │       ├── user_usecase.go           # CRUD пользователей, bcrypt, аудит, чтение баланса
-│       ├── balance_usecase.go        # пополнение баланса, защита от повторного платежа
+│       ├── balance_usecase.go        # пополнение баланса, защита от повтора, история операций
+│       ├── product_usecase.go        # CRUD товаров и управление остатками
+│       ├── order_usecase.go          # создание, состав, просмотр и отмена неоплаченных заказов
 │       └── session_usecase.go        # бизнес-логика сессий
 ├── SQL_Scripts/
-│   ├── create_comp_club.sql  # миграция схемы PostgreSQL (14 таблиц + MV)
-│   └── demo_data.sql         # семенные данные
+│   ├── create_comp_club.sql  # схема PostgreSQL, VIEW и MATERIALIZED VIEW
+│   ├── demo_data.sql         # семенные данные
+│   ├── reports.sql           # пять аналитических отчётов B09
+│   ├── b09_update_revenue_view.sql # обновление аналитического MV существующей БД
+│   ├── b10_routines.sql      # сверка баланса, корректировка и финансовая статистика
+│   ├── b10_integrity.sql     # усиление финансовых триггеров
+│   └── tests/b10_financial_tests.sql # SQL-проверки с откатом тестовых данных
 └── theory/
     └── computer_club_schema.pdf  # ER-модель
 ```
@@ -43,11 +53,15 @@ pc-club/
 
 ## Запуск
 
-1. Поднять PostgreSQL и выполнить схему:
+1. Поднять PostgreSQL и выполнить SQL-скрипты в указанном порядке:
    ```bash
    createdb pcclub
-   psql -d pcclub -f SQL_Scripts/create_comp_club.sql
+   psql -v ON_ERROR_STOP=1 -d pcclub -f SQL_Scripts/create_comp_club.sql
+   psql -v ON_ERROR_STOP=1 -d pcclub -f SQL_Scripts/b10_routines.sql
+   psql -v ON_ERROR_STOP=1 -d pcclub -f SQL_Scripts/b10_integrity.sql
    ```
+   Go-сервер не выполняет миграции автоматически. Для существующей базы
+   обновления B06, B09 и B10 описаны в соответствующих разделах ниже.
 2. Настроить переменные окружения. Пример для PowerShell:
    ```powershell
    $env:POSTGRES_URL = 'postgres://user:pass@localhost:5432/pcclub?sslmode=disable'
@@ -232,6 +246,923 @@ Invoke-RestMethod -Uri "http://localhost:8080/api/users/$userID/balance"
 # Для нового платежа создайте новый ключ.
 $paymentHeaders = @{ 'Idempotency-Key' = [guid]::NewGuid().ToString() }
 ```
+
+## B04: оплата игровой сессии внутренним балансом
+
+```http
+POST /api/sessions
+Content-Type: application/json
+
+{"user_id":5,"place_id":1,"tariff_id":1,"duration_minutes":60,"payment_method":"balance"}
+```
+
+Стоимость сервер берёт из тарифа, а не из тела запроса. Для применения скидки
+можно добавить `"discount_code":"VIP20"`, если она действует для выбранного
+места и времени. Продолжительность должна совпадать с тарифом.
+
+Если итоговая стоимость — 150, а баланс — 200, ответ будет `200` с телом
+`{"session_id":17}`, баланс станет 50. Тот же запрос при балансе 100 вернёт
+`422` с сообщением `недостаточно средств на балансе`: сессия, платёж, проводка
+и аудит этого запуска не сохранятся. Поле `session_id` в ответе определяется БД.
+
+В `StartSession` сначала начинается транзакция и блокируется строка
+пользователя (`SELECT ... FOR UPDATE`). Затем проверяются пользователь,
+отсутствие его активной сессии, место, тариф, скидка и достаточность средств.
+Создаются сессия, успешный платёж `purpose='session', method='balance'`,
+проводка `session_payment` с отрицательной итоговой суммой и аудит сессии.
+Существующий триггер PostgreSQL обновляет баланс; Go не списывает деньги
+повторно. Ошибка любого шага, включая подтверждение транзакции, откатывает
+все записи и списание. Схему БД менять не требуется.
+
+Одновременные запросы одного пользователя ждут освобождения его строки.
+После успешного запуска второй запрос получит `409`: у пользователя уже есть
+активная сессия. Поэтому повтор запроса не создаёт вторую активную сессию и
+не списывает деньги повторно. Если первая сессия уже завершена, новый запуск
+считается новой операцией. Идемпотентный ключ пополнения B03 к запуску сессии
+не относится. Пополнения и запуски используют одинаковый порядок блокировок.
+
+Для `cash` и `card` внутренний баланс не меняется и проводка списания не
+создаётся. При нулевой итоговой цене, например после скидки 100%, сервер
+автоматически сохраняет платёж `method='free', amount=0` без проводки.
+Передавать `free` вручную не нужно.
+
+Процентная скидка рассчитывается в целых копейках и сотых долях процента,
+чтобы округление совпадало с PostgreSQL: при цене 0.29 и скидке 50% скидка
+равна 0.15, а оплата — 0.14.
+
+| Статус | Причина |
+|---|---|
+| `200` | Сессия создана и оплачена |
+| `400` | Некорректные ID, длительность или JSON |
+| `404` | Пользователь или тариф не найден |
+| `409` | Уже есть активная сессия, место занято/забронировано или платёж уже существует |
+| `422` | Недостаточно средств, пользователь заблокирован, место/тариф/скидка недоступны, неверная цена или способ оплаты |
+| `500` | Внутренняя ошибка; изменения откатываются |
+
+### Проверка B04 в PowerShell
+
+Нужны действующий тариф и свободное место с работающим компьютером в его
+зоне. Найти подходящие значения можно в PostgreSQL таким запросом:
+
+```sql
+SELECT p.place_id, t.tariff_id, t.duration_minutes, t.price
+FROM places p
+JOIN zones z ON z.zone_id = p.zone_id AND z.is_active
+JOIN tariffs t ON t.zone_id = p.zone_id AND t.is_active
+WHERE p.status = 'active'
+  AND EXISTS (SELECT 1 FROM devices d WHERE d.place_id = p.place_id AND d.status = 'working')
+  AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.place_id = p.place_id AND s.status = 'active')
+  AND NOT EXISTS (
+      SELECT 1 FROM reservations r
+      WHERE r.place_id = p.place_id AND r.status IN ('pending', 'confirmed')
+        AND tstzrange(r.starts_at, r.ends_at, '[)') &&
+            tstzrange(CURRENT_TIMESTAMP, CURRENT_TIMESTAMP + make_interval(mins => t.duration_minutes), '[)')
+  )
+ORDER BY p.place_id, t.tariff_id;
+```
+
+При запущенном сервере подставьте результат запроса в четыре переменные:
+
+```powershell
+$base = 'http://localhost:8080'
+$placeID = 1
+$tariffID = 1
+$durationMinutes = 60
+$tariffPrice = [decimal]150.00
+
+# Новый пользователь начинает с нулевым балансом.
+$tag = [guid]::NewGuid().ToString('N').Substring(0, 8)
+$userBody = @{ username = "b04-$tag"; email = "b04-$tag@example.com"; password = 'secret' } | ConvertTo-Json
+$user = Invoke-RestMethod -Method Post -Uri "$base/api/users" -ContentType 'application/json' -Body $userBody
+$userID = $user.user_id
+$sessionBody = @{ user_id = $userID; place_id = $placeID; tariff_id = $tariffID; duration_minutes = $durationMinutes; payment_method = 'balance' } | ConvertTo-Json
+
+# Средств нет: ожидается 422; сессия и списание не сохраняются.
+try {
+    Invoke-RestMethod -Method Post -Uri "$base/api/sessions" -ContentType 'application/json' -Body $sessionBody
+} catch {
+    Write-Host "Ожидается HTTP 422, получено:" ([int]$_.Exception.Response.StatusCode)
+}
+
+# Пополняем ровно на стоимость тарифа через B03.
+$headers = @{ 'Idempotency-Key' = [guid]::NewGuid().ToString() }
+$topupBody = @{ amount = $tariffPrice; method = 'card' } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "$base/api/users/$userID/balance/topups" -Headers $headers -ContentType 'application/json' -Body $topupBody
+
+# Успешная оплата: ответ с session_id, баланс становится 0.
+Invoke-RestMethod -Method Post -Uri "$base/api/sessions" -ContentType 'application/json' -Body $sessionBody
+Invoke-RestMethod -Uri "$base/api/users/$userID/balance"
+
+# Повтор активной сессии: 409, повторного списания нет.
+try {
+    Invoke-RestMethod -Method Post -Uri "$base/api/sessions" -ContentType 'application/json' -Body $sessionBody
+} catch {
+    Write-Host "Ожидается HTTP 409, получено:" ([int]$_.Exception.Response.StatusCode)
+}
+```
+
+Альтернатива для существующего пользователя через curl (подставьте свои ID):
+
+```bash
+curl -i -X POST http://localhost:8080/api/sessions \
+  -H 'Content-Type: application/json' \
+  -d '{"user_id":5,"place_id":1,"tariff_id":1,"duration_minutes":60,"payment_method":"balance"}'
+```
+
+### Тесты B04
+
+Обычные тесты сервиса и HTTP-обработчика не требуют PostgreSQL:
+
+```bash
+go test ./...
+go vet ./...
+```
+
+Интеграционные тесты отделены тегом `integration` и запускаются явно:
+
+```powershell
+$env:TEST_POSTGRES_URL = 'postgres://test_user:test_password@localhost:5432/postgres?sslmode=disable'
+go test -tags integration ./internal/service -count=1 -v
+```
+
+Используйте отдельный тестовый экземпляр PostgreSQL. Роли нужны право
+`CREATEDB` и возможность установки расширения `btree_gist`. Каждый тест
+создаёт новую БД со случайным именем `pcclub_b04_*`, загружает в неё полную
+схему и после проверки удаляет только эту БД. Таблицы базы из
+`TEST_POSTGRES_URL` не изменяются. Без переменной эти тесты пропускаются.
+
+Проверяются реальное списание, скидки и копейки, баланс до нуля, `cash`/`card`,
+бесплатная сессия, повторные и конкурентные запросы, совместимость с B03 и
+полный откат при ошибках платежа, проводки, аудита и commit.
+
+## B05: история операций по балансу пользователя
+
+```http
+GET /api/users/5/transactions?limit=50&offset=0
+```
+
+Возвращает операции только указанного пользователя из существующей таблицы
+`balance_transactions`. Порядок: `created_at DESC, transaction_id DESC` —
+новые операции первыми; при одинаковом времени первой идёт операция с большим
+ID. `limit` — от 1 до 100, по умолчанию 50. `offset` — неотрицательное число,
+по умолчанию 0. Каждый параметр можно передать только один раз.
+
+| Поле | Значение |
+|---|---|
+| `transaction_id` | ID операции |
+| `user_id` | ID пользователя |
+| `payment_id` | ID связанного платежа или JSON `null`, если связи нет |
+| `transaction_type` | `topup`, `session_payment`, `order_payment`, `refund` или `adjustment` |
+| `amount` | Сумма со знаком: положительная — зачисление, отрицательная — списание |
+| `balance_after` | Сохранённый баланс после этой операции |
+| `created_at` | Дата и время операции |
+
+Пример ответа `200`:
+
+```json
+[
+  {
+    "transaction_id": 17,
+    "user_id": 5,
+    "payment_id": null,
+    "transaction_type": "adjustment",
+    "amount": 0.29,
+    "balance_after": 300.29,
+    "created_at": "2026-11-15T14:00:00Z"
+  },
+  {
+    "transaction_id": 16,
+    "user_id": 5,
+    "payment_id": 13,
+    "transaction_type": "session_payment",
+    "amount": -200,
+    "balance_after": 300,
+    "created_at": "2026-11-15T13:00:00Z"
+  },
+  {
+    "transaction_id": 15,
+    "user_id": 5,
+    "payment_id": 12,
+    "transaction_type": "topup",
+    "amount": 500,
+    "balance_after": 500,
+    "created_at": "2026-11-15T12:00:00Z"
+  }
+]
+```
+
+Суммы и `balance_after` читаются из таблицы без пересчёта и дополнительного
+округления. Endpoint предназначен только для чтения: баланс, платежи и
+проводки не меняются, запись аудита просмотра не создаётся. Для пользователя
+без операций, а также для страницы за пределами списка возвращается `[]`.
+
+| Статус | Причина |
+|---|---|
+| `200` | История операций или пустой массив `[]` |
+| `400` | Некорректный ID, `limit` или `offset` |
+| `404` | Пользователь не существует |
+| `405` | Метод, изменяющий данные, вместо GET |
+| `500` | Ошибка БД; ответ не содержит внутренних подробностей |
+
+### Проверка B05
+
+Подставьте ID существующего пользователя. После примеров B03/B04 здесь будут
+видны пополнения с положительной суммой и списания за сессии с отрицательной.
+
+```powershell
+Invoke-RestMethod -Uri 'http://localhost:8080/api/users/5/transactions?limit=50&offset=0'
+
+# Следующая страница по две операции.
+Invoke-RestMethod -Uri 'http://localhost:8080/api/users/5/transactions?limit=2&offset=2'
+```
+
+```bash
+curl -i 'http://localhost:8080/api/users/5/transactions?limit=50&offset=0'
+```
+
+Обычные тесты HTTP и сервиса: `go test ./...`. Проверки истории на реальной
+PostgreSQL запускаются вместе с интеграционными тестами:
+`go test -tags integration ./internal/service -count=1`. Используйте отдельный
+тестовый экземпляр и `TEST_POSTGRES_URL`, как описано в разделе B04; тесты
+работают в создаваемых ими изолированных БД.
+
+Авторизация в B05 не добавлена. Перед реальным развёртыванием необходимо
+ограничить доступ к истории: пользователь должен видеть собственные
+операции, а доступ сотрудников должен проверяться по их правам.
+
+## B06: CRUD товаров и складские остатки
+
+| Метод | Маршрут | Результат |
+|---|---|---|
+| `POST` | `/api/products` | Создать товар: `201`, товар в JSON и заголовок `Location` |
+| `GET` | `/api/products?limit=50&offset=0` | Список товаров: `200` |
+| `GET` | `/api/products/{id}` | Товар и его текущий `stock_quantity`: `200` |
+| `PATCH` | `/api/products/{id}` | Изменить переданные поля: `200`, обновлённый товар |
+| `DELETE` | `/api/products/{id}` | Удалить товар: `204`, без тела ответа |
+| `POST` | `/api/products/{id}/stock` | Пополнить склад: `200`, товар с новым остатком |
+
+Ответ товара содержит `product_id`, `sku`, `name`, `category`, `description`,
+`price`, `stock_quantity`, `is_active`, `created_at`, `updated_at`.
+`description` — строка или JSON `null`; `updated_at` — дата или `null`.
+Список включает активные и отключённые товары и упорядочен по ID.
+Параметры списка: `limit` от 1 до 100, по умолчанию 50; `offset` от 0,
+по умолчанию 0. Пустая страница возвращается как `[]`.
+
+При создании обязательны `sku`, `name`, `category`, `price`.
+`stock_quantity` необязателен и по умолчанию равен 0; `is_active` по умолчанию
+равен `true`. SKU уникален с учётом регистра, как в существующей схеме БД.
+Цена — от 0 до `9999999999.99`, не более двух знаков после точки; лишние
+знаки отклоняются без округления. Начальный остаток неотрицательный.
+Максимальный остаток — `2147483647` (тип PostgreSQL
+`INTEGER`). Неизвестные поля, неправильные типы, JSON `null`, несколько
+JSON-объектов подряд и тело размером больше 1 МиБ отклоняются.
+
+`PATCH` принимает `sku`, `name`, `category`, `description`, `price`,
+`is_active`. Пропущенные поля сохраняются; пустая строка `description`
+устанавливает пустое описание. Пустой запрос `{}` отклоняется.
+`stock_quantity` через `PATCH` не принимается: для увеличения остатка есть
+отдельная операция, чтобы редактирование карточки не перезаписало склад.
+
+Пример создания:
+
+```http
+POST /api/products
+Content-Type: application/json
+
+{"sku":"DRINK-001","name":"Вода 0.5 л","category":"Напитки","price":80.50,"stock_quantity":10}
+```
+
+Пополнение добавляет **положительное целое** `quantity` к текущему остатку:
+
+```http
+POST /api/products/7/stock
+Content-Type: application/json
+
+{"quantity":5}
+```
+
+Изменение выполняется атомарным SQL-сложением с проверкой предела, поэтому
+одновременные пополнения не теряют зачисления. Отрицательные и нулевые
+пополнения запрещены. Создание заказов и списание при их оплате описаны в
+B07/B08; операция пополнения склада их не выполняет. Существующие триггеры
+складского учёта сохранены. Аудит операций
+с `products` выполняет существующий SQL-триггер в той же транзакции, поэтому
+отдельная запись аудита из Go не создаётся.
+
+Физическое удаление товара, на который ссылаются `order_items`, возвращает
+`409`; товар и строки заказа сохраняются. Такой товар можно отключить:
+
+```http
+PATCH /api/products/7
+Content-Type: application/json
+
+{"is_active":false}
+```
+
+### Ограничение цены в существующей БД
+
+Старая схема требовала `price > 0`. Для неотрицательной цены B06 разрешает
+также 0. В новой схеме это уже учтено; в существующей базе один раз выполните
+миграцию, изменяющую только проверку цены товара:
+
+```bash
+psql -d pcclub -f SQL_Scripts/b06_allow_zero_product_price.sql
+```
+
+Повторно выполнять весь `create_comp_club.sql` в рабочей базе не нужно.
+
+| Статус | Причина |
+|---|---|
+| `200` | Просмотр, изменение, пополнение или список |
+| `201` | Товар создан |
+| `204` | Товар удалён |
+| `400` | Некорректный ID, JSON, пагинация, неизвестное поле или пустой PATCH |
+| `404` | Товар не найден |
+| `409` | SKU занят, есть связанные строки заказа или превышен предел склада |
+| `422` | Некорректные данные товара, цена, начальный остаток или количество пополнения |
+| `500` | Внутренняя ошибка; подробности записываются только в журнал сервера |
+
+### Проверка B06 в PowerShell
+
+```powershell
+$base = 'http://localhost:8080/api/products'
+$sku = 'B06-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+$body = @{ sku = $sku; name = 'Water'; category = 'Drinks'; price = 80.50; stock_quantity = 10 } | ConvertTo-Json
+$product = Invoke-RestMethod -Method Post -Uri $base -ContentType 'application/json' -Body $body
+$productID = $product.product_id
+
+# Товар и складской остаток, затем список.
+Invoke-RestMethod -Uri "$base/$productID"
+Invoke-RestMethod -Uri "${base}?limit=10&offset=0"
+
+# Пополнение: остаток станет 15.
+Invoke-RestMethod -Method Post -Uri "$base/$productID/stock" -ContentType 'application/json' -Body '{"quantity":5}'
+
+# Изменение карточки и отключение товара.
+Invoke-RestMethod -Method Patch -Uri "$base/$productID" -ContentType 'application/json' -Body '{"price":75,"is_active":false}'
+
+# Удаление товара без связанных order_items.
+Invoke-RestMethod -Method Delete -Uri "$base/$productID"
+```
+
+Проверки HTTP и сервисов: `go test ./...`. Проверки с настоящей PostgreSQL,
+включая конкурентное пополнение, запускаются с `TEST_POSTGRES_URL` и тегом
+`integration`, как в B04/B05. Они используют отдельные создаваемые тестовые
+БД, а не рабочие данные.
+
+## B07: заказы из нескольких товаров
+
+| Метод | Маршрут | Результат |
+|---|---|---|
+| `POST` | `/api/orders` | Создать заказ: `201`, заказ с позициями и `Location` |
+| `GET` | `/api/orders?limit=50&offset=0` | Список заказов с позициями: `200` |
+| `GET` | `/api/orders/{id}` | Заказ, позиции и общая сумма: `200` |
+| `GET` | `/api/users/{id}/orders?limit=50&offset=0` | Заказы только этого пользователя: `200` |
+| `PATCH` | `/api/orders/{id}` | Изменить состав или примечание неоплаченного заказа: `200` |
+| `DELETE` | `/api/orders/{id}` | Отменить неоплаченный заказ: `204` |
+
+Создание принимает `user_id`, массив `items` и необязательное строковое
+примечание `note`. В заказе должно быть от 1 до 100 позиций; в каждой —
+положительные `product_id` и целое `quantity` от 1 до `2147483647`.
+Один товар нельзя указывать несколько раз: передайте его общее количество
+одной позицией. Пользователь и товары должны существовать, товары должны
+быть активны, а запрошенное количество — не больше текущего остатка.
+
+```http
+POST /api/orders
+Content-Type: application/json
+
+{"user_id":5,"items":[{"product_id":7,"quantity":2},{"product_id":8,"quantity":1}],"note":"К компьютеру №3"}
+```
+
+Заказ создаётся со статусом `new`. Клиент не передаёт `unit_price`,
+`total_amount`, `status` или `session_id`: цены сервер получает из товаров и
+сохраняет в `order_items.unit_price`. Общая сумма рассчитывается в целых
+копейках и не может превышать `9999999999.99`. Нулевая цена товара допустима.
+Заказ и все позиции сохраняются в одной транзакции; ошибка любой позиции
+или записи аудита откатывает операцию целиком.
+
+**B07 проверяет наличие, но не резервирует товары.** Создание, изменение и
+отмена заказа не уменьшают `stock_quantity`, не создают платежи и не меняют
+баланс пользователя. Несколько неоплаченных заказов могут запрашивать одни и
+те же остатки. Повторная проверка, оплата и атомарное списание выполняются
+отдельным endpoint B08; операции создания и редактирования остаются без оплаты.
+
+Пример ответа, если цены товаров — 80.50 и 40.25:
+
+```json
+{
+  "order_id": 9,
+  "user_id": 5,
+  "session_id": null,
+  "status": "new",
+  "note": "К компьютеру №3",
+  "created_at": "2026-11-15T12:00:00Z",
+  "updated_at": "2026-11-15T12:00:00Z",
+  "paid_at": null,
+  "completed_at": null,
+  "total_amount": 201.25,
+  "items": [
+    {
+      "order_item_id": 20,
+      "order_id": 9,
+      "product_id": 7,
+      "quantity": 2,
+      "unit_price": 80.5,
+      "created_at": "2026-11-15T12:00:00Z",
+      "updated_at": "2026-11-15T12:00:00Z"
+    },
+    {
+      "order_item_id": 21,
+      "order_id": 9,
+      "product_id": 8,
+      "quantity": 1,
+      "unit_price": 40.25,
+      "created_at": "2026-11-15T12:00:00Z",
+      "updated_at": "2026-11-15T12:00:00Z"
+    }
+  ]
+}
+```
+
+Списки возвращают массив таких объектов, новые заказы первыми:
+`created_at DESC, order_id DESC`. `limit` — от 1 до 100, по умолчанию 50;
+`offset` — неотрицательный, по умолчанию 0. Параметры передаются по одному
+разу. Пустой список — `[]`; отсутствующий пользователь в запросе его истории
+даёт `404`.
+
+### Изменение и отмена
+
+`PATCH` разрешён только для `new` и `awaiting_payment`, если нет успешного
+или возвращённого платежа этого заказа. В `items` передаётся **полный новый
+состав**: отсутствующие товары удаляются, новые добавляются, количества
+существующих меняются. Пустой состав запрещён.
+
+```http
+PATCH /api/orders/9
+Content-Type: application/json
+
+{"items":[{"product_id":7,"quantity":3},{"product_id":8,"quantity":2}]}
+```
+
+Сохранённые позиции сохраняют `unit_price` и свои идентификаторы, даже если
+текущая цена товара изменилась. Для добавленных товаров фиксируется текущая
+цена. Наличие и активность товаров проверяются заново. Можно изменить только
+примечание: `{"note":"Новое примечание"}`; тогда состав и цены сохраняются.
+Пустой PATCH, неизвестные поля, переданные клиентом цены, значения `null` и
+некорректные JSON-типы отклоняются.
+
+`DELETE` означает отмену: статус становится `cancelled`, заказ и его позиции
+остаются доступны для просмотра и в истории пользователя. Это не физическое
+удаление и не возврат денег. Повторная отмена, изменение оплаченного,
+отменённого или завершённого заказа возвращают `409`. При изменении и отмене
+строка заказа блокируется на время транзакции. Схема БД не меняется.
+
+| Статус | Причина |
+|---|---|
+| `200` | Просмотр, список или изменение заказа |
+| `201` | Заказ создан |
+| `204` | Неоплаченный заказ отменён |
+| `400` | Некорректные ID, JSON, пагинация, неизвестные поля или пустой PATCH |
+| `404` | Пользователь, заказ или товар не найден |
+| `409` | Заказ уже оплачен или его состояние запрещает изменение/отмену |
+| `422` | Неверные позиции, неактивный товар, недостаточный остаток или превышение общей суммы |
+| `500` | Внутренняя ошибка; подробности не передаются клиенту |
+
+### Проверка B07 в PowerShell
+
+Подставьте ID существующего пользователя. Пример создаёт два новых товара,
+заказ, изменяет его состав и отменяет заказ; склад и баланс не списываются.
+
+```powershell
+$api = 'http://localhost:8080'
+$userID = 5
+$tag = [guid]::NewGuid().ToString('N').Substring(0, 8)
+$body1 = @{ sku = "B07-WATER-$tag"; name = 'Water'; category = 'Drinks'; price = 80.50; stock_quantity = 10 } | ConvertTo-Json
+$body2 = @{ sku = "B07-SNACK-$tag"; name = 'Snack'; category = 'Food'; price = 40.25; stock_quantity = 10 } | ConvertTo-Json
+$p1 = Invoke-RestMethod -Method Post -Uri "$api/api/products" -ContentType 'application/json' -Body $body1
+$p2 = Invoke-RestMethod -Method Post -Uri "$api/api/products" -ContentType 'application/json' -Body $body2
+
+$body = @{ user_id = $userID; items = @(@{ product_id = $p1.product_id; quantity = 2 }, @{ product_id = $p2.product_id; quantity = 1 }) } | ConvertTo-Json -Depth 4
+$order = Invoke-RestMethod -Method Post -Uri "$api/api/orders" -ContentType 'application/json' -Body $body
+$orderID = $order.order_id
+# total_amount = 201.25; статус new.
+Invoke-RestMethod -Uri "$api/api/orders/$orderID"
+Invoke-RestMethod -Uri "$api/api/orders?limit=10&offset=0"
+Invoke-RestMethod -Uri "$api/api/users/$userID/orders?limit=10&offset=0"
+
+$patch = @{ items = @(@{ product_id = $p1.product_id; quantity = 3 }, @{ product_id = $p2.product_id; quantity = 2 }) } | ConvertTo-Json -Depth 4
+Invoke-RestMethod -Method Patch -Uri "$api/api/orders/$orderID" -ContentType 'application/json' -Body $patch
+# total_amount = 322.00; остатки обоих товаров по-прежнему 10.
+Invoke-RestMethod -Uri "$api/api/products/$($p1.product_id)"
+Invoke-RestMethod -Uri "$api/api/products/$($p2.product_id)"
+
+Invoke-RestMethod -Method Delete -Uri "$api/api/orders/$orderID"
+# Заказ доступен со статусом cancelled.
+Invoke-RestMethod -Uri "$api/api/orders/$orderID"
+```
+
+Пример через curl:
+
+```bash
+curl -i -X POST http://localhost:8080/api/orders \
+  -H 'Content-Type: application/json' \
+  -d '{"user_id":5,"items":[{"product_id":7,"quantity":2},{"product_id":8,"quantity":1}]}'
+```
+
+Проверки HTTP и сервиса запускаются через `go test ./...`. Интеграционные
+проверки реальных ограничений, ценовых снимков и откатов запускаются с
+`TEST_POSTGRES_URL` и тегом `integration`, как в B04–B06; рабочая база не
+используется.
+
+## B08: атомарная оплата заказа и списание склада
+
+```http
+POST /api/orders/9/pay
+Content-Type: application/json
+
+{"payment_method":"balance"}
+```
+
+`payment_method` обязателен: `cash`, `card` или `balance`. Сумму, статус и
+цены клиент не передаёт. Сервер рассчитывает итог по сохранённым
+`order_items.unit_price` и количествам, поэтому изменение текущей цены товара
+после создания заказа не меняет сумму к оплате. Ответ `200` содержит заказ
+в том же формате, что GET: `status="paid"`, заполненный `paid_at`, позиции
+и `total_amount`.
+
+Оплатить можно заказ в состоянии `new` или `awaiting_payment`, если для него
+ещё нет успешного или возвращённого платежа. Отменённые, оплаченные и другие
+закрытые заказы возвращают `409`. После оплаты B07 также запрещает изменение
+состава и отмену через DELETE.
+
+Все действия выполняются одной транзакцией PostgreSQL:
+
+1. Сервер узнаёт владельца заказа, затем блокирует пользователя и заказ.
+   После этого блокирует строки товаров по возрастанию ID, а затем позиции
+   заказа, чтобы конкурирующие операции использовали одинаковый порядок блокировок.
+2. Проверяются состояние заказа, активность товаров и достаточность остатков.
+   Для `balance` также проверяется баланс заблокированного пользователя.
+3. Создаётся успешный платёж с `purpose='order'` и выбранным способом оплаты.
+4. Только для `balance` добавляется отрицательная проводка `order_payment`.
+   Существующий триггер обновляет `users.balance`.
+5. Заказ переводится в `paid`. Существующий
+   `trg_update_stock_on_order_status` уменьшает складские остатки.
+6. Записывается аудит и подтверждается транзакция.
+
+Go не выполняет повторное обновление баланса или склада. Ошибка платежа,
+проводки, триггера склада, аудита или подтверждения транзакции откатывает
+связанные изменения. При нехватке денег или товаров заказ остаётся неоплаченным.
+Для `cash` и `card` внутренний баланс не списывается и проводка кошелька не
+создаётся; это регистрация оплаты в курсовом проекте без банковского шлюза.
+
+Повторная оплата возвращает `409`. При одновременной оплате одного заказа
+проходит только один запрос; остальные получают конфликт. Несколько заказов
+могут конкурировать за один товар: после ожидания блокировки остаток
+проверяется заново, поэтому второй платёж при нехватке товара вернёт `422`.
+Уникальное ограничение успешного платежа заказа дополнительно защищает от
+дубликатов. Начало создания заказа B07 также блокирует пользователя до
+товаров, сохраняя совместимый порядок с оплатой и пополнением баланса.
+
+Схема PostgreSQL не меняется. Её текущие правила разрешают нулевой платёж
+`free` только для игровых сессий, поэтому заказ с общей стоимостью 0 нельзя
+оплатить: сервер возвращает `422` без изменений. Нулевые цены отдельных
+позиций допустимы, если общий итог заказа положительный. Метод `free`
+в этом endpoint не поддерживается.
+
+| Статус | Причина |
+|---|---|
+| `200` | Заказ оплачен, возвращён заказ со статусом `paid` |
+| `400` | Некорректный ID, JSON, неизвестные поля или неверные типы |
+| `404` | Заказ не существует |
+| `409` | Заказ уже оплачен/закрыт, платёж уже существует или возник конфликт конкурентной операции |
+| `422` | Неверный способ оплаты, недостаточно денег/товара, неактивный товар или нулевой итог |
+| `500` | Внутренняя ошибка; подробности не передаются клиенту |
+
+### Проверка B08 в PowerShell
+
+При запущенном сервере пример создаёт нового пользователя, товары и заказ,
+пополняет баланс на 250 и оплачивает заказ стоимостью 201.25:
+
+```powershell
+$api = 'http://localhost:8080'
+$tag = [guid]::NewGuid().ToString('N').Substring(0, 8)
+$userBody = @{ username = "b08-$tag"; email = "b08-$tag@example.com"; password = 'secret' } | ConvertTo-Json
+$user = Invoke-RestMethod -Method Post -Uri "$api/api/users" -ContentType 'application/json' -Body $userBody
+$userID = $user.user_id
+
+$body1 = @{ sku = "B08-WATER-$tag"; name = 'Water'; category = 'Drinks'; price = 80.50; stock_quantity = 10 } | ConvertTo-Json
+$body2 = @{ sku = "B08-SNACK-$tag"; name = 'Snack'; category = 'Food'; price = 40.25; stock_quantity = 10 } | ConvertTo-Json
+$p1 = Invoke-RestMethod -Method Post -Uri "$api/api/products" -ContentType 'application/json' -Body $body1
+$p2 = Invoke-RestMethod -Method Post -Uri "$api/api/products" -ContentType 'application/json' -Body $body2
+$orderBody = @{ user_id = $userID; items = @(@{ product_id = $p1.product_id; quantity = 2 }, @{ product_id = $p2.product_id; quantity = 1 }) } | ConvertTo-Json -Depth 4
+$order = Invoke-RestMethod -Method Post -Uri "$api/api/orders" -ContentType 'application/json' -Body $orderBody
+$orderID = $order.order_id
+
+$headers = @{ 'Idempotency-Key' = [guid]::NewGuid().ToString() }
+Invoke-RestMethod -Method Post -Uri "$api/api/users/$userID/balance/topups" -Headers $headers -ContentType 'application/json' -Body '{"amount":250,"method":"card"}'
+Invoke-RestMethod -Method Post -Uri "$api/api/orders/$orderID/pay" -ContentType 'application/json' -Body '{"payment_method":"balance"}'
+
+# paid; баланс 48.75; остатки товаров 8 и 9.
+Invoke-RestMethod -Uri "$api/api/orders/$orderID"
+Invoke-RestMethod -Uri "$api/api/users/$userID/balance"
+Invoke-RestMethod -Uri "$api/api/products/$($p1.product_id)"
+Invoke-RestMethod -Uri "$api/api/products/$($p2.product_id)"
+Invoke-RestMethod -Uri "$api/api/users/$userID/transactions?limit=50&offset=0"
+
+# Повторная оплата: ожидается 409, повторного списания нет.
+try {
+    Invoke-RestMethod -Method Post -Uri "$api/api/orders/$orderID/pay" -ContentType 'application/json' -Body '{"payment_method":"balance"}'
+} catch {
+    Write-Host 'Ожидается HTTP 409, получено:' ([int]$_.Exception.Response.StatusCode)
+}
+```
+
+Для наличных или карты создайте новый неоплаченный заказ и передайте
+`{"payment_method":"cash"}` или `{"payment_method":"card"}`. Для проверки
+нехватки денег вызовите оплату `balance` до пополнения нового пользователя:
+ожидается `422`, баланс и склад останутся прежними.
+
+Пример через curl (подставьте ID неоплаченного заказа):
+
+```bash
+curl -i -X POST http://localhost:8080/api/orders/9/pay \
+  -H 'Content-Type: application/json' \
+  -d '{"payment_method":"balance"}'
+```
+
+Обычные проверки: `go test ./...`. Проверки реальных триггеров, откатов и
+конкурентных оплат: `go test -tags integration ./... -count=1` с отдельным
+тестовым PostgreSQL и `TEST_POSTGRES_URL`, как в предыдущих разделах.
+
+## B09: SQL-отчёты, VIEW и MATERIALIZED VIEW
+
+`SQL_Scripts/reports.sql` содержит пять отдельных SELECT-запросов. Их можно
+выполнить вместе через `psql` или по одному в SQL-редакторе:
+
+| № | Отчёт | Назначение |
+|---|---|---|
+| 1 | Выручка клуба по дням | Итоги по всем сессиям и заказам, число оплат и возвратов, средний чек |
+| 2 | Выручка клуба по месяцам | Месячные итоги из дневных данных без повторного учёта платежей |
+| 3 | Выручка игровых сессий | Разбивка по зоне, тарифу и способу оплаты, средний чек и длительность |
+| 4 | Выручка от товаров | Оплаченные заказы по дням и способам оплаты; каждая оплата считается один раз |
+| 5 | Самые продаваемые товары | Место по проданному количеству, число заказов, возвраты, выручка и доля продаж |
+
+Дневной и месячный отчёты возвращают `gross_payment_count` — число
+первоначально успешных оплат, `payment_count` — число оплат без возврата,
+`refunded_payment_count` — число возвращённых платежей. Денежные поля:
+`gross_revenue_amount` — сумма первоначальных продаж,
+`refunded_revenue_amount` — сумма полных возвратов,
+`revenue_amount` — выручка после возвратов. `average_payment_amount`
+рассчитывается только по оплатам без возврата; при их отсутствии это `NULL`.
+Средний чек периода считается по общей сумме и количеству оплат, а не как
+среднее средних чеков дней или способов оплаты.
+
+В отчёте товаров `gross_quantity` включает все первоначальные продажи,
+`refunded_quantity` — возвращённые количества, `sold_quantity` — количества
+без возврата. `order_count` считает разные оплаченные заказы с данным товаром.
+CTE агрегирует позиции до ранжирования, `HAVING` исключает товары без продаж
+после возвратов, `DENSE_RANK` присваивает одинаковое место при одинаковом
+количестве. Средняя цена единицы взвешена по количеству. Названия и SKU берутся
+из текущего каталога, суммы — из сохранённых `order_items.unit_price`.
+Отключённые товары не исчезают из истории продаж.
+
+### Правила расчёта выручки
+
+Источником являются платежи с `purpose IN ('session','order')`, статусом
+`succeeded` или `refunded` и заполненным `paid_at`. Статусы `pending`,
+`failed`, `cancelled`, неоплаченные заказы и неоплаченные сессии не дают
+выручку. Сумма `refunded` показывается в первоначальных продажах и целиком
+вычитается как возврат. Схема хранит только полный возврат платежа; частичные
+возвраты эти отчёты не моделируют.
+
+Пополнение `purpose='topup'` не считается продажей. Оплата с внутреннего
+баланса учитывается в момент оплаты сессии или заказа, как и `cash`/`card`.
+Проводки `balance_transactions` повторно не суммируются. Бесплатная сессия
+`method='free'` входит в число оплат, но даёт нулевую выручку. Например,
+пополнение на 500 и последующая оплата с баланса на 200 дают выручку 200,
+а не 700. Возврат этой оплаты уменьшает её до 0.
+
+Календарные дни и месяцы определяются в `Europe/Moscow` независимо от
+`TimeZone` подключения. Период продажи определяется исходным `paid_at`.
+При возврате пересчитывается именно исходный период продажи: это анализ
+продаж с учётом текущего состояния платежа, а не движение денег по дате
+возврата. Общего надёжного поля даты возврата для всех способов оплаты в
+текущей схеме нет; `updated_at` для этого не используется.
+
+### Существующие представления
+
+| Объект | Содержимое |
+|---|---|
+| `v_active_sessions` | Сессии со статусом `active`, пользователь, место, зона, тариф и сохранённые цены сессии |
+| `v_order_totals` | Все заказы с итогом по сохранённым ценам позиций и суммарным количеством; пустой заказ даёт 0 |
+| `mv_daily_revenue` | Дневные суммы продаж и возвратов по назначению платежа и способу оплаты |
+
+Обычные VIEW читают актуальные таблицы при каждом запросе. Они проверены и
+сохранены без изменения: сумма неоплаченного заказа в `v_order_totals`
+описывает его состав, но сама по себе не является выручкой. Для выручки
+используются платежи. `mv_daily_revenue` доработан с сохранением имени и
+первых пяти полей; добавлены показатели первоначальных продаж и возвратов.
+Его уникальный индекс остаётся на `(revenue_date, purpose, method)`.
+
+Отчёты 1–2 используют сохранённый снимок MV, отчёты 3–5 — текущие таблицы.
+После новых оплат или возвратов сначала обновите MV, чтобы сравнивать итоги.
+Сам `reports.sql` не обновляет MV и не меняет платежи, остатки или баланс.
+
+### Установка, обновление и запуск B09
+
+Новая база получает объекты B09 из `create_comp_club.sql`. Для уже
+существующей базы один раз примените обновление аналитического MV:
+
+```bash
+psql -v ON_ERROR_STOP=1 -d pcclub -f SQL_Scripts/b09_update_revenue_view.sql
+```
+
+Скрипт заменяет только `mv_daily_revenue` и восстанавливает его уникальный
+индекс. Таблицы и данные продаж не меняются; пересоздавать всю схему не нужно.
+
+Затем обновите снимок и запустите все пять отчётов:
+
+```bash
+psql -v ON_ERROR_STOP=1 -d pcclub -c "REFRESH MATERIALIZED VIEW public.mv_daily_revenue;"
+psql -v ON_ERROR_STOP=1 -d pcclub -f SQL_Scripts/reports.sql
+```
+
+Эти команды одинаково доступны в PowerShell и в обычном терминале при наличии
+`psql` в PATH. Подставьте свою базу, пользователя и параметры подключения.
+Для обновления нужна роль с правом обновления MV; для отчётов — права SELECT.
+Для отдельного просмотра представлений:
+
+```sql
+SELECT * FROM public.v_active_sessions ORDER BY session_id;
+SELECT * FROM public.v_order_totals ORDER BY order_id;
+SELECT * FROM public.mv_daily_revenue ORDER BY revenue_date, purpose, method;
+```
+
+При необходимости обновления без блокировки обычного чтения используйте:
+
+```sql
+REFRESH MATERIALIZED VIEW CONCURRENTLY public.mv_daily_revenue;
+```
+
+Этот вариант требует уже заполненный MV и подходящий уникальный индекс
+без WHERE, который создаётся схемой/обновлением. Обновления не происходят
+автоматически: запускать REFRESH нужно после изменений или по отдельному
+расписанию. После обновления из другого подключения результат виден после
+его COMMIT.
+
+SQL-проверки на отдельной PostgreSQL запускаются с `TEST_POSTGRES_URL` и
+тегом `integration`, как в предыдущих разделах:
+
+```bash
+go test -tags integration ./internal/service -count=1
+```
+
+Они проверяют статусы платежей, возвраты, отсутствие двойного учёта,
+сохранённые цены товаров, календарные границы и обновление MV.
+
+## B10: хранимые функции, процедура и финансовые триггеры
+
+Дополнительные объекты написаны на PL/pgSQL. `b10_routines.sql` добавляет
+сверку баланса, административную корректировку и текущую статистику.
+`b10_integrity.sql` усиливает существующие триггеры и добавляет проверку
+соответствия баланса проводкам. Новые таблицы не создаются.
+
+### Установка B10
+
+Для новой базы порядок установки приведён в разделе «Запуск»: основная
+схема, затем `b10_routines.sql`, затем `b10_integrity.sql`.
+Для существующей базы с B02–B09 выполните только два новых скрипта:
+
+```bash
+psql -v ON_ERROR_STOP=1 -d pcclub -f SQL_Scripts/b10_routines.sql
+psql -v ON_ERROR_STOP=1 -d pcclub -f SQL_Scripts/b10_integrity.sql
+```
+
+Каждый скрипт выполняется в своей транзакции `BEGIN`/`COMMIT` и допускает
+повторное применение. Таблицы и накопленная история не пересоздаются.
+Ошибки `psql` останавливают выполнение благодаря `ON_ERROR_STOP`.
+
+### Функции и процедура
+
+| Объект | Параметры | Назначение |
+|---|---|---|
+| `assert_user_balance` | `p_user_id BIGINT` | Проверяет существование пользователя и равенство текущего баланса сумме его проводок. Возвращает `VOID`, при нарушении выдаёт ошибку. Данные не изменяет. |
+| `adjust_user_balance` | `p_user_id BIGINT`, `p_amount NUMERIC`, `p_expected_balance NUMERIC`, `p_reason TEXT`, `p_actor_user_id BIGINT DEFAULT NULL` | Процедура административной корректировки: блокирует пользователя, сверяет баланс, создаёт проводку `adjustment` и запись в `audit_log` в одной транзакции. |
+| `get_financial_statistics` | `p_from TIMESTAMPTZ`, `p_to TIMESTAMPTZ` | Возвращает текущие показатели платежей за полуоткрытый интервал `[p_from, p_to)` с группировкой по назначению и способу оплаты. Данные не изменяет. |
+
+Для корректировки сумма должна быть ненулевой, конечной, с точностью до
+копейки и помещаться в `NUMERIC(12,2)`. Положительная сумма увеличивает
+баланс, отрицательная уменьшает; уйти ниже нуля нельзя. Ожидаемый баланс
+обязателен, причина — от 1 до 500 символов без крайних пробелов.
+Необязательный `p_actor_user_id` ссылается на существующего пользователя.
+
+```sql
+-- Замените 5 на ID существующего пользователя.
+SELECT public.assert_user_balance(5);
+SELECT balance FROM public.users WHERE user_id = 5;
+
+-- Пример для случая, когда прочитанный баланс равен 250.00.
+BEGIN;
+CALL public.adjust_user_balance(5, -10.00, 250.00, 'Корректировка ошибочного начисления');
+SELECT public.assert_user_balance(5);
+COMMIT;
+```
+
+Проверка `p_expected_balance` защищает от устаревших и одновременно
+отправленных корректировок: после первой успешной операции повтор с тем же
+ожидаемым балансом завершится ошибкой `40001`. Это не постоянный ключ
+идемпотентности: если позднее баланс снова станет прежним, такой вызов
+может выполниться. После конфликта нужно перечитать баланс и проверить
+необходимость корректировки.
+
+Процедура не выполняет `COMMIT`: её можно объединять с другими действиями
+в транзакции вызывающего кода. При ошибке проводки или аудита весь вызов
+откатывается. Баланс изменяет существующий триггер проводок.
+
+```sql
+SELECT * FROM public.get_financial_statistics(
+    '2026-11-01T00:00:00+03:00',
+    '2026-12-01T00:00:00+03:00'
+);
+```
+
+Статистика возвращает `purpose`, `method`, `gross_payment_count`,
+`refunded_payment_count`, `gross_revenue_amount`,
+`refunded_revenue_amount`, `revenue_amount`. Учитываются только оплаты
+сессий и заказов со статусами `succeeded` и `refunded`. Пополнения
+внутреннего баланса и сами проводки в выручку не входят. Как в B09,
+возврат уменьшает выручку исходного периода `paid_at`; это не отчёт о
+движении денег по дате возврата. Функция читает таблицы напрямую и не
+требует обновления `mv_daily_revenue`.
+
+### Проверенные и усиленные триггеры
+
+Триггерные функции не принимают пользовательские параметры: PostgreSQL
+передаёт им изменяемые строки и контекст операции автоматически.
+
+| Триггер / функция | Результат проверки B10 |
+|---|---|
+| `trg_apply_balance_transaction` / `apply_balance_transaction()` | Блокировка пользователя выполняется до проверки повторной проводки. Повтор платежа вызывает `23505` даже при `ON CONFLICT DO NOTHING`, поэтому баланс не меняется без новой проводки. Сохраняются проверки владельца, типа, суммы платежа и достаточности средств. `NaN` запрещён. |
+| `trg_update_stock_on_order_status` / `update_stock_on_order_status()` | Остатки изменяются атомарными SQL-операциями; товары обрабатываются по `product_id`, в том числе при возврате. Нехватка товара откатывает все связанные изменения. Повтор статуса `paid` повторно склад не списывает. |
+| `trg_require_balance_ledger_for_payment` / `require_balance_ledger_for_payment()` | Существующая отложенная проверка сохранена: пополнения, оплаты с баланса и возвраты должны иметь соответствующие проводки к завершению транзакции. |
+| `trg_protect_payment_history` / `protect_payment_history()` | Сохранён запрет изменения финансовых полей обработанного платежа и некорректных переходов статуса. Добавлен запрет удаления обработанных платежей; удалить можно только `pending`. |
+| `trg_validate_payment_owner` / `validate_payment_owner()` | Сохраняется проверка владельца и стоимости сессии/заказа; добавлен запрет `NaN` в сумме платежа. |
+| `trg_require_user_balance_ledger` / `require_user_balance_ledger()` | Новый отложенный триггер после создания пользователя или изменения `balance` вызывает `assert_user_balance()` для конечного состояния транзакции. Баланс должен равняться сумме проводок. |
+
+Прямая запись в `users.balance` без соответствующей проводки теперь
+отклоняется при завершении транзакции. Существующий метод репозитория
+`UpdateBalance` сервисами не вызывается; для исправления баланса используйте
+процедуру, а для пополнения и оплаты — существующий API.
+
+Финансовые ограничения оставляйте отложенными до завершения всех связанных
+действий: триггер сначала изменяет баланс, затем вставляется сама проводка.
+`SET CONSTRAINTS ALL IMMEDIATE` можно использовать как точку проверки
+после выполнения всего набора изменений, перед `COMMIT`.
+
+Go-сервисы по-прежнему организуют пополнение и оплату в одной транзакции,
+а SQL-триггеры изменяют баланс и склад. Дополнительных SQL-реализаций
+оплаты поверх Go не добавлено. Существующий аудит сервисов сохранён;
+процедура корректировки записывает только собственную операцию, без
+новых общих триггеров аудита платежей.
+
+| SQLSTATE | Значение |
+|---|---|
+| `22023` | Некорректные аргументы процедуры или функции. |
+| `P0002` | Пользователь не найден. |
+| `23514` | Нарушение финансового ограничения: недостаточно средств/товара, отсутствует проводка, баланс расходится с историей или запрещено изменение платежа. |
+| `23505` | Повторная проводка или нарушение существующего уникального ограничения платежей. |
+| `40001` | Ожидаемый баланс устарел либо PostgreSQL обнаружил конфликт сериализации. |
+
+Остальные ошибки ограничений PostgreSQL также передаются вызывающему
+коду и приводят к откату операции. Существующее преобразование ошибок
+в HTTP-ответы B02–B09 сохраняется.
+
+### Проверка B10
+
+SQL-тесты запускаются только в отдельной тестовой базе с установленной
+схемой и обоими скриптами B10:
+
+```bash
+psql -v ON_ERROR_STOP=1 -d pcclub_test -f SQL_Scripts/tests/b10_financial_tests.sql
+```
+
+Тестовый скрипт использует `BEGIN`/`ROLLBACK`: его данные не сохраняются.
+Он проверяет успешные операции, повторные платежи и проводки,
+недостаточный баланс, нехватку товара, возврат, откат связанных изменений,
+финансовую статистику и запрет изменения истории.
+
+Go-проверки SQL-объектов, повторной установки и конкурирующих корректировок:
+
+```powershell
+$env:TEST_POSTGRES_URL = 'postgres://test_admin:password@localhost:5432/postgres?sslmode=disable'
+go test -tags integration ./internal/service -run TestB10 -count=1
+go test ./...
+```
+
+Для интеграционных тестов нужна отдельная PostgreSQL и роль с `CREATEDB`.
+Каждый тест создаёт и удаляет собственную случайно названную базу;
+схема в базе из строки подключения не изменяется.
 
 ## Примеры запросов
 

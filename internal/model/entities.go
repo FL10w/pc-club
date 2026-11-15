@@ -152,6 +152,14 @@ type OrderItem struct {
 	UpdatedAt   sql.NullTime `json:"updated_at"`
 }
 
+// OrderDetails combines the existing order and item models for read operations.
+// TotalAmount is calculated by the service from the stored item price snapshots.
+type OrderDetails struct {
+	Order       FoodOrder
+	Items       []OrderItem
+	TotalAmount float64
+}
+
 // Payment represents the payments table.
 type Payment struct {
 	PaymentID         int64          `json:"payment_id"`

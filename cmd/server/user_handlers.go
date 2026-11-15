@@ -41,6 +41,17 @@ type userResponse struct {
 	UpdatedAt *time.Time `json:"updated_at"`
 }
 
+// Represent SQL NULL as JSON null without changing the database model.
+type balanceTransactionResponse struct {
+	TransactionID   int64     `json:"transaction_id"`
+	UserID          int64     `json:"user_id"`
+	PaymentID       *int64    `json:"payment_id"`
+	TransactionType string    `json:"transaction_type"`
+	Amount          float64   `json:"amount"`
+	BalanceAfter    float64   `json:"balance_after"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
 func publicUser(user *model.User) userResponse {
 	response := userResponse{
 		UserID: user.UserID, Username: user.Username, Email: user.Email,
@@ -62,12 +73,14 @@ func registerUserRoutes(mux *http.ServeMux, container *di.Container) {
 	mux.HandleFunc("PATCH /api/users/{id}", h.update)
 	mux.HandleFunc("DELETE /api/users/{id}", h.delete)
 	mux.HandleFunc("GET /api/users/{id}/balance", h.balance)
+	mux.HandleFunc("GET /api/users/{id}/transactions", h.transactions)
 	mux.HandleFunc("POST /api/users/{id}/balance/topups", h.topUp)
 
 	// Method-independent fallbacks preserve the JSON error format for 405s.
 	mux.HandleFunc("/api/users", userMethodNotAllowed("GET, HEAD, POST"))
 	mux.HandleFunc("/api/users/{id}", userMethodNotAllowed("DELETE, GET, HEAD, PATCH"))
 	mux.HandleFunc("/api/users/{id}/balance", userMethodNotAllowed("GET, HEAD"))
+	mux.HandleFunc("/api/users/{id}/transactions", userMethodNotAllowed("GET, HEAD"))
 	mux.HandleFunc("/api/users/{id}/balance/topups", userMethodNotAllowed("POST"))
 }
 
@@ -172,6 +185,46 @@ func (h userHandlers) balance(w http.ResponseWriter, r *http.Request) {
 	}{UserID: id, Balance: balance})
 }
 
+func (h userHandlers) transactions(w http.ResponseWriter, r *http.Request) {
+	id, ok := userIDFromRequest(w, r)
+	if !ok {
+		return
+	}
+	limit, err := paginationValue(r, "limit", 50, 1, 100)
+	if err != nil {
+		writeUserJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	offset, err := paginationValue(r, "offset", 0, 0, -1)
+	if err != nil {
+		writeUserJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	entries, err := h.container.BalanceUseCase.ListTransactions(r.Context(), h.container.DB, id, limit, offset)
+	if err != nil {
+		writeUserServiceError(w, err)
+		return
+	}
+	response := make([]balanceTransactionResponse, 0, len(entries))
+	for _, entry := range entries {
+		var paymentID *int64
+		if entry.PaymentID.Valid {
+			id := entry.PaymentID.Int64
+			paymentID = &id
+		}
+		response = append(response, balanceTransactionResponse{
+			TransactionID:   entry.TransactionID,
+			UserID:          entry.UserID,
+			PaymentID:       paymentID,
+			TransactionType: entry.TransactionType,
+			Amount:          entry.Amount,
+			BalanceAfter:    entry.BalanceAfter,
+			CreatedAt:       entry.CreatedAt,
+		})
+	}
+	writeUserJSON(w, http.StatusOK, response)
+}
+
 func (h userHandlers) topUp(w http.ResponseWriter, r *http.Request) {
 	id, ok := userIDFromRequest(w, r)
 	if !ok {
@@ -266,6 +319,8 @@ func writeUserServiceError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, service.ErrInvalidUserID):
 		writeUserJSONError(w, http.StatusBadRequest, service.ErrInvalidUserID.Error())
+	case errors.Is(err, service.ErrInvalidPagination):
+		writeUserJSONError(w, http.StatusBadRequest, service.ErrInvalidPagination.Error())
 	case errors.Is(err, service.ErrInvalidPaymentReference):
 		writeUserJSONError(w, http.StatusBadRequest, service.ErrInvalidPaymentReference.Error())
 	case errors.Is(err, service.ErrInvalidTopUpAmount):

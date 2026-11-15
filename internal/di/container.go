@@ -18,12 +18,15 @@ type Container struct {
 	Pool           *pgxpool.Pool
 	UserRepo       repository.UserRepository
 	AuditRepo      repository.AuditRepository
+	AuditUseCase   service.AuditUseCase
 	ZoneRepo       repository.ZoneRepository
 	TariffRepo     repository.TariffRepository
 	SessionRepo    repository.SessionRepository
 	MoneyRepo      repository.MoneyRepository
 	UserUseCase    service.UserUseCase
 	BalanceUseCase service.BalanceUseCase
+	ProductUseCase service.ProductUseCase
+	OrderUseCase   service.OrderUseCase
 	SessionUseCase service.SessionUseCase
 }
 
@@ -47,12 +50,15 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 		Pool:           pool,
 		UserRepo:       userRepo,
 		AuditRepo:      auditRepo,
+		AuditUseCase:   service.NewAuditUseCase(auditRepo),
 		ZoneRepo:       zoneRepo,
 		TariffRepo:     tariffRepo,
 		SessionRepo:    sessionRepo,
 		MoneyRepo:      moneyRepo,
 		UserUseCase:    service.NewUserUseCase(userRepo, auditRepo, cfg.BcryptCost),
 		BalanceUseCase: service.NewBalanceUseCase(userRepo, moneyRepo, auditRepo),
+		ProductUseCase: service.NewProductUseCase(moneyRepo),
+		OrderUseCase:   service.NewOrderUseCase(userRepo, moneyRepo, auditRepo),
 		SessionUseCase: service.NewSessionUseCase(sessionRepo, userRepo, tariffRepo, zoneRepo, moneyRepo, auditRepo),
 	}, nil
 }

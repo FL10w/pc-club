@@ -15,6 +15,8 @@ import (
 	"myproject/internal/model"
 	"myproject/internal/money"
 	"myproject/internal/repository"
+
+	"github.com/jackc/pgx/v5"
 )
 
 var (
@@ -22,6 +24,7 @@ var (
 	ErrInvalidPaymentReference  = errors.New("нужен один Idempotency-Key: от 1 до 150 символов без пробелов по краям и управляющих символов")
 	ErrPaymentReferenceConflict = errors.New("Idempotency-Key уже использован для другого платежа")
 	ErrBalanceLimitExceeded     = errors.New("после пополнения баланс превысит 9999999999.99")
+	ErrInvalidPagination        = errors.New("limit должен быть от 1 до 100, offset не может быть отрицательным")
 )
 
 // TopUpResult includes the original operation's balance, even on a later retry.
@@ -36,16 +39,36 @@ type TopUpResult struct {
 
 type BalanceUseCase interface {
 	TopUp(ctx context.Context, db database.DB, userID int64, amount, method, key string) (*TopUpResult, error)
+	ListTransactions(ctx context.Context, db database.DB, userID int64, limit, offset int) ([]model.BalanceTransaction, error)
 }
 
 type balanceService struct {
 	userRepo  repository.UserRepository
 	moneyRepo repository.MoneyRepository
-	auditRepo repository.AuditRepository
 }
 
-func NewBalanceUseCase(userRepo repository.UserRepository, moneyRepo repository.MoneyRepository, auditRepo repository.AuditRepository) BalanceUseCase {
-	return &balanceService{userRepo: userRepo, moneyRepo: moneyRepo, auditRepo: auditRepo}
+// The audit argument is retained for compatibility with existing module wiring.
+// Financial audit rows are mandatory PostgreSQL triggers installed by B11.
+func NewBalanceUseCase(userRepo repository.UserRepository, moneyRepo repository.MoneyRepository, _ repository.AuditRepository) BalanceUseCase {
+	return &balanceService{userRepo: userRepo, moneyRepo: moneyRepo}
+}
+
+// ListTransactions reads stored ledger entries without changing the wallet or
+// recalculating historical amounts. A missing user differs from an empty ledger.
+func (s *balanceService) ListTransactions(ctx context.Context, db database.DB, userID int64, limit, offset int) ([]model.BalanceTransaction, error) {
+	if userID <= 0 {
+		return nil, ErrInvalidUserID
+	}
+	if limit < 1 || limit > 100 || offset < 0 {
+		return nil, ErrInvalidPagination
+	}
+	if _, err := s.userRepo.GetByID(ctx, db, userID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrUserNotFound
+		}
+		return nil, err
+	}
+	return s.moneyRepo.ListBalanceTransactionsByUser(ctx, db, userID, limit, offset)
 }
 
 func (s *balanceService) TopUp(ctx context.Context, db database.DB, userID int64, amount, method, key string) (*TopUpResult, error) {
@@ -129,25 +152,7 @@ func (s *balanceService) TopUp(ctx context.Context, db database.DB, userID int64
 	entry.TransactionID = id
 	// The existing BEFORE INSERT trigger has already increased users.balance
 	// and filled entry.BalanceAfter. Do not call UpdateBalance as well.
-	if err := s.auditRepo.Log(ctx, tx, &model.AuditLog{
-		EntityName: "payments",
-		EntityID:   payment.PaymentID,
-		Operation:  "INSERT",
-		NewData: marshalAuditData(map[string]any{
-			"payment_id":         payment.PaymentID,
-			"transaction_id":     entry.TransactionID,
-			"user_id":            userID,
-			"purpose":            "topup",
-			"method":             method,
-			"status":             payment.Status,
-			"amount":             payment.Amount,
-			"balance_after":      entry.BalanceAfter,
-			"external_reference": key,
-		}),
-		ChangedAt: time.Now().UTC(),
-	}); err != nil {
-		return nil, err
-	}
+	// B11 audits the payment and ledger INSERTs inside this same transaction.
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
