@@ -21,7 +21,12 @@ type Container struct {
 	AuditRepo      repository.AuditRepository
 	AuditUseCase   service.AuditUseCase
 	ZoneRepo       repository.ZoneRepository
+	ZoneUseCase    service.ZoneUseCase
+	PlaceUseCase   service.PlaceUseCase
+	DeviceUseCase  service.DeviceUseCase
 	TariffRepo     repository.TariffRepository
+	TariffUseCase  service.TariffUseCase
+	DiscountUseCase service.DiscountUseCase
 	SessionRepo    repository.SessionRepository
 	MoneyRepo      repository.MoneyRepository
 	UserUseCase    service.UserUseCase
@@ -60,7 +65,12 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 		AuditRepo:      auditRepo,
 		AuditUseCase:   service.NewAuditUseCase(auditRepo),
 		ZoneRepo:       zoneRepo,
+		ZoneUseCase:    service.NewZoneUseCase(zoneRepo),
+		PlaceUseCase:   service.NewPlaceUseCase(zoneRepo),
+		DeviceUseCase:  service.NewDeviceUseCase(zoneRepo),
 		TariffRepo:     tariffRepo,
+		TariffUseCase:  service.NewTariffUseCase(tariffRepo,zoneRepo),
+		DiscountUseCase: service.NewDiscountUseCase(tariffRepo,zoneRepo),
 		SessionRepo:    sessionRepo,
 		MoneyRepo:      moneyRepo,
 		UserUseCase:    service.NewUserUseCase(userRepo, auditRepo, cfg.BcryptCost),

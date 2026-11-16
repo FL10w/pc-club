@@ -6,3 +6,4 @@
 \ir b10_integrity.sql
 \ir b11_financial_audit.sql
 \ir b12_performance.sql
+\ir a05_pricing_locks.sql

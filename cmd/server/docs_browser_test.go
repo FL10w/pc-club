@@ -26,12 +26,12 @@ func TestSwaggerBrowserSmoke(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	// Deep-link one operation to expose its Try it out button as well as the
-	// complete list of B operations. No financial API requests are submitted.
+	// complete list of documented operations. No API requests are submitted.
 	cmd := exec.CommandContext(ctx, browser,
 		"--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
 		"--disable-extensions", "--disable-background-networking",
 		"--user-data-dir="+t.TempDir(), "--dump-dom", "--virtual-time-budget=15000",
-		server.URL+"/swagger/#/Users/listUsers")
+		server.URL+"/swagger/#/Tariffs/createTariff")
 	dom, err := cmd.Output()
 	if ctx.Err() != nil {
 		t.Fatalf("headless browser timed out: %v", ctx.Err())
@@ -40,7 +40,19 @@ func TestSwaggerBrowserSmoke(t *testing.T) {
 		t.Fatalf("headless browser failed: %v", err)
 	}
 	operations := regexp.MustCompile(`class="opblock opblock-(get|post|patch|delete)`).FindAll(dom, -1)
-	if len(operations) != 22 || !strings.Contains(string(dom), "Try it out") {
+	expectedOperations := 0
+	for _, item := range docsTestDocument(t)["paths"].(map[string]any) {
+		for method := range item.(map[string]any) {
+			switch method {
+			case "get", "post", "patch", "delete":
+				expectedOperations++
+			}
+		}
+	}
+	if len(operations) != expectedOperations || !strings.Contains(string(dom), "Try it out") ||
+		!strings.Contains(string(dom), "/api/zones") || !strings.Contains(string(dom), "/api/places") ||
+		!strings.Contains(string(dom), "/api/devices") || !strings.Contains(string(dom), "/api/tariffs") ||
+		!strings.Contains(string(dom), "/api/discounts") {
 		t.Fatalf("Swagger UI did not render all operations/Try it out: operations=%d, DOM bytes=%d", len(operations), len(dom))
 	}
 	if strings.Contains(string(dom), "Failed to load API definition") || strings.Contains(string(dom), "Unable to render this definition") {

@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "version": "1.0.0",
-    "title": "pc-club - users and finance (B01-B12)",
-    "description": "Developer B API: users, wallets, products, inventory, orders, payments and financial audit. All monetary changes are atomic and audit is mandatory. Request bodies must be one JSON object up to 1 MiB; unknown fields and explicit null values are rejected. User authentication is not implemented for regular B routes: use a demonstration or restricted environment. Financial audit requires a separate read-only administrative Bearer token. Developer A endpoints and SQL-only procedures are outside this specification."
+    "title": "pc-club - zones, places, devices, pricing, users and finance (A02-A05, B01-B12)",
+    "description": "REST API for A02 zones, A03 computer places, A04 equipment, A05 tariffs/discounts and Developer B users, wallets, products, inventory, orders, payments and financial audit. All monetary changes are atomic and audit is mandatory. Request bodies must be one JSON object up to 1 MiB; unknown fields are rejected. Explicit null values are rejected except zones.description, nullable device fields (inventory_code, storage_gb, operating_system), and nullable discount fields (zone_id, max_discount_amount, min_duration_minutes, valid_to). User authentication is not implemented for regular routes: use a demonstration or restricted environment. Financial audit requires a separate read-only administrative Bearer token. Other Developer A endpoints and SQL-only procedures are outside this specification."
   },
   "servers": [
     {
@@ -26,6 +26,26 @@
     },
     {
       "name": "Financial audit"
+    },
+    {
+      "name": "Zones",
+      "description": "A02: zones CRUD. Deactivation and physical deletion are separate operations."
+    },
+    {
+      "name": "Places",
+      "description": "A03: computer places CRUD. Operational status is separate from occupancy; devices are installed independently."
+    },
+    {
+      "name": "Devices",
+      "description": "A04: physical computers, installation, characteristics, operational status and safe movement. A working device may still be occupied."
+    },
+    {
+      "name": "Tariffs",
+      "description": "A05: zone tariffs, prices for future sessions and historical price snapshots."
+    },
+    {
+      "name": "Discounts",
+      "description": "A05: percent/fixed promotions scoped to a zone or the whole club."
     }
   ],
   "paths": {
@@ -1196,6 +1216,1523 @@
         "summary": "Read financial audit",
         "description": "Administrative read-only access to payments and balance_transactions. Disabled by default (404). Enable with server AUDIT_READ_TOKEN containing at least 32 printable ASCII characters without whitespace, then send Bearer authentication. Unknown actor is null. Ordered by changed_at DESC, audit_id DESC. Responses use Cache-Control: no-store."
       }
+    },
+    "/api/zones": {
+      "post": {
+        "tags": [
+          "Zones"
+        ],
+        "operationId": "createZone",
+        "summary": "Create zone",
+        "description": "Trims whitespace around name and validates 1-80 Unicode characters. Name uniqueness follows the existing PostgreSQL UNIQUE constraint (case-sensitive). Omitted is_active defaults to true. Omitted or null description is stored as SQL NULL.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "201": {
+            "description": "Created zone.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Zone"
+                },
+                "example": {
+                  "zone_id": 7,
+                  "name": "VIP",
+                  "description": "High-performance computers",
+                  "is_active": true,
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "URL of the created zone.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "/api/zones/7"
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "description": "Exactly one JSON object up to 1 MiB. Unknown fields and null name/is_active are rejected; description accepts string or null.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateZone"
+              },
+              "example": {
+                "name": "VIP",
+                "description": "High-performance computers",
+                "is_active": true
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Zones"
+        ],
+        "operationId": "listZones",
+        "summary": "List zones",
+        "description": "Returns zones ordered by zone_id ASC for stable pagination. An empty page is [] (not null). Includes both active and inactive zones.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Page of zones.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Zone"
+                  }
+                },
+                "example": [
+                  {
+                    "zone_id": 7,
+                    "name": "VIP",
+                    "description": "High-performance computers",
+                    "is_active": true,
+                    "created_at": "2026-11-16T12:00:00Z",
+                    "updated_at": "2026-11-16T12:00:00Z"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          }
+        ]
+      }
+    },
+    "/api/zones/{id}": {
+      "get": {
+        "tags": [
+          "Zones"
+        ],
+        "operationId": "getZone",
+        "summary": "Get zone",
+        "description": "Returns the zone including its current active flag and nullable description.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Existing zone.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Zone"
+                },
+                "example": {
+                  "zone_id": 7,
+                  "name": "VIP",
+                  "description": "High-performance computers",
+                  "is_active": true,
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Zones"
+        ],
+        "operationId": "updateZone",
+        "summary": "Update zone",
+        "description": "Partial update: omitted fields retain their values. description=null clears the description; is_active=false deactivates the zone. Name normalization and uniqueness match creation. An empty object is rejected with 400. Updates use a row lock and transaction; updated_at is maintained by the existing PostgreSQL trigger.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Updated zone.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Zone"
+                },
+                "example": {
+                  "zone_id": 7,
+                  "name": "VIP",
+                  "description": null,
+                  "is_active": false,
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:05:00Z"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Exactly one JSON object up to 1 MiB. Unknown fields and null name/is_active are rejected; description accepts string or null.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateZone"
+              },
+              "example": {
+                "description": null,
+                "is_active": false
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Zones"
+        ],
+        "operationId": "deleteZone",
+        "summary": "Delete unused zone",
+        "description": "Physically deletes only an unreferenced zone. Existing foreign keys protect places, tariffs, discounts and any other linked data; a reference conflict returns 409. No cascading delete is performed. To retain a referenced zone, deactivate it with PATCH is_active=false.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "204": {
+            "description": "Zone deleted. No response body."
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ]
+      }
+    },
+    "/api/places": {
+      "post": {
+        "tags": [
+          "Places"
+        ],
+        "operationId": "createPlace",
+        "summary": "Create computer place",
+        "description": "Requires an existing zone and a positive place_number unique within that zone. The same number may exist in different zones. Omitted status defaults to active; an explicit empty or unknown status is invalid. No installed computer is required. Missing required fields return 400; invalid values return 422; missing zone returns 404; duplicate zone/number returns 409.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "201": {
+            "description": "Created computer place. A device is not required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Place"
+                },
+                "example": {
+                  "place_id": 12,
+                  "zone_id": 1,
+                  "place_number": 5,
+                  "status": "active",
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "URL of the created place.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "/api/places/12"
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "description": "Exactly one JSON object up to 1 MiB. Unknown fields and explicit null values are rejected.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePlace"
+              },
+              "example": {
+                "zone_id": 1,
+                "place_number": 5,
+                "status": "active"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Places"
+        ],
+        "operationId": "listPlaces",
+        "summary": "List computer places",
+        "description": "Returns places ordered by place_id ASC with pagination and optional zone_id/status filters. An empty page is [] (not null). A valid zone_id without matching places also returns []. Each filter must be specified at most once. This endpoint does not calculate availability for a time interval.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Page of places.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Place"
+                  }
+                },
+                "example": [
+                  {
+                    "place_id": 12,
+                    "zone_id": 1,
+                    "place_number": 5,
+                    "status": "active",
+                    "created_at": "2026-11-16T12:00:00Z",
+                    "updated_at": "2026-11-16T12:00:00Z"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          },
+          {
+            "$ref": "#/components/parameters/PlaceZoneFilter"
+          },
+          {
+            "$ref": "#/components/parameters/PlaceStatusFilter"
+          }
+        ]
+      }
+    },
+    "/api/places/{id}": {
+      "get": {
+        "tags": [
+          "Places"
+        ],
+        "operationId": "getPlace",
+        "summary": "Get computer place",
+        "description": "Returns the stored zone, number, operational status and timestamps. active does not mean currently unoccupied.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Existing computer place.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Place"
+                },
+                "example": {
+                  "place_id": 12,
+                  "zone_id": 1,
+                  "place_number": 5,
+                  "status": "active",
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Places"
+        ],
+        "operationId": "updatePlace",
+        "summary": "Update computer place",
+        "description": "Partial update: omitted fields retain their current values; an empty object or explicit null is rejected with 400. The target zone must exist and the number must remain unique within it. Changing status to maintenance or retired returns 409 if there is an active session or an unexpired pending/confirmed reservation. Changing zone_id returns 409 if any session or reservation history exists, including completed/cancelled records. Renumbering does not move the place or erase its history. Checks and update share a row lock and transaction with the existing session/reservation locking rules. updated_at is maintained by the existing PostgreSQL trigger. Concurrent transaction conflicts return 409.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Updated computer place.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Place"
+                },
+                "example": {
+                  "place_id": 12,
+                  "zone_id": 1,
+                  "place_number": 5,
+                  "status": "maintenance",
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:05:00Z"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Exactly one JSON object up to 1 MiB. Unknown fields and explicit null values are rejected.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePlace"
+              },
+              "example": {
+                "status": "maintenance"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Places"
+        ],
+        "operationId": "deletePlace",
+        "summary": "Delete unused computer place",
+        "description": "Physically deletes only a place without linked devices, reservations or sessions. Existing foreign keys are the final protection: a reference conflict returns 409 and no linked rows are deleted. To retain history, use PATCH status=retired when permitted by the session/reservation rules. A repeated deletion returns 404.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "204": {
+            "description": "Place deleted. No response body."
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ]
+      }
+    },
+    "/api/devices": {
+      "post": {
+        "tags": [
+          "Devices"
+        ],
+        "operationId": "createDevice",
+        "summary": "Create computer",
+        "description": "Registers a physical computer at an existing place, including an inactive place/zone. The place must not already have a device. Non-null inventory_code is unique. Omitted status defaults to working; CPU/GPU are trimmed. Registration does not require the place or zone to be active. Missing mandatory fields/null mandatory fields return 400, invalid values 422, missing place 404, uniqueness/concurrent conflicts 409. The creation and place check share a transaction and place row lock.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "201": {
+            "description": "Created equipment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Device"
+                },
+                "example": {
+                  "device_id": 10,
+                  "place_id": 5,
+                  "inventory_code": "PC-005",
+                  "cpu": "Intel Core i7-14700K",
+                  "gpu": "NVIDIA RTX 4070",
+                  "ram_gb": 32,
+                  "storage_gb": 1000,
+                  "operating_system": "Windows 11",
+                  "status": "working",
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "URL of the created computer.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "/api/devices/10"
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "description": "Exactly one JSON object up to 1 MiB. Unknown fields are rejected. Only inventory_code, storage_gb and operating_system may be null.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDevice"
+              },
+              "example": {
+                "place_id": 5,
+                "inventory_code": "PC-005",
+                "cpu": "Intel Core i7-14700K",
+                "gpu": "NVIDIA RTX 4070",
+                "ram_gb": 32,
+                "storage_gb": 1000,
+                "operating_system": "Windows 11",
+                "status": "working"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Devices"
+        ],
+        "operationId": "listDevices",
+        "summary": "List computers",
+        "description": "Returns equipment ordered by device_id ASC with optional place_id/status filters and pagination. Empty pages and valid absent-place filters return [] instead of null. Each filter may be specified only once. This endpoint does not compute time-based availability.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Page of computers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Device"
+                  }
+                },
+                "example": [
+                  {
+                    "device_id": 10,
+                    "place_id": 5,
+                    "inventory_code": "PC-005",
+                    "cpu": "Intel Core i7-14700K",
+                    "gpu": "NVIDIA RTX 4070",
+                    "ram_gb": 32,
+                    "storage_gb": 1000,
+                    "operating_system": "Windows 11",
+                    "status": "working",
+                    "created_at": "2026-11-16T12:00:00Z",
+                    "updated_at": "2026-11-16T12:00:00Z"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          },
+          {
+            "$ref": "#/components/parameters/DevicePlaceFilter"
+          },
+          {
+            "$ref": "#/components/parameters/DeviceStatusFilter"
+          }
+        ]
+      }
+    },
+    "/api/devices/{id}": {
+      "get": {
+        "tags": [
+          "Devices"
+        ],
+        "operationId": "getDevice",
+        "summary": "Get computer",
+        "description": "Returns stored installation, equipment characteristics, equipment status and timestamps. Optional SQL NULL fields are JSON null.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Existing computer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Device"
+                },
+                "example": {
+                  "device_id": 10,
+                  "place_id": 5,
+                  "inventory_code": "PC-005",
+                  "cpu": "Intel Core i7-14700K",
+                  "gpu": "NVIDIA RTX 4070",
+                  "ram_gb": 32,
+                  "storage_gb": 1000,
+                  "operating_system": "Windows 11",
+                  "status": "working",
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Devices"
+        ],
+        "operationId": "updateDevice",
+        "summary": "Update or move computer",
+        "description": "Partial update: omitted fields are preserved; null clears only inventory_code, storage_gb or operating_system. An empty object is rejected. Updating CPU/GPU/RAM alone does not change status. Switching working to maintenance/retired or moving from a place with an active session or unexpired pending/confirmed reservation returns 409. Historical completed sessions do not prevent maintenance/movement. The target place must exist and have no other device. The service locks source and target places in ascending ID order, then the device; a concurrent relocation detected during recheck returns 409. Checks and update commit atomically; existing PostgreSQL session/reservation triggers share the place locks. Historical session/reservation place_id values are never rewritten. updated_at is maintained by the existing trigger.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Updated or relocated computer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Device"
+                },
+                "example": {
+                  "device_id": 10,
+                  "place_id": 5,
+                  "inventory_code": "PC-005",
+                  "cpu": "Intel Core i7-14700K",
+                  "gpu": "NVIDIA RTX 4080",
+                  "ram_gb": 64,
+                  "storage_gb": 1000,
+                  "operating_system": "Windows 11",
+                  "status": "working",
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:05:00Z"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Exactly one JSON object up to 1 MiB. Unknown fields are rejected. Only inventory_code, storage_gb and operating_system may be null.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDevice"
+              },
+              "examples": {
+                "characteristics": {
+                  "summary": "Update characteristics without changing status",
+                  "value": {
+                    "gpu": "NVIDIA RTX 4080",
+                    "ram_gb": 64
+                  }
+                },
+                "clearOptional": {
+                  "summary": "Clear optional values",
+                  "value": {
+                    "inventory_code": null,
+                    "storage_gb": null,
+                    "operating_system": null
+                  }
+                },
+                "move": {
+                  "summary": "Move to an existing empty place",
+                  "value": {
+                    "place_id": 6
+                  }
+                },
+                "maintenance": {
+                  "summary": "Switch to maintenance when permitted",
+                  "value": {
+                    "status": "maintenance"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Devices"
+        ],
+        "operationId": "deleteDevice",
+        "summary": "Delete computer safely",
+        "description": "Physically deletes equipment only when its place has no active session or unexpired pending/confirmed reservation. Checks and deletion share a transaction, place row lock and device row lock; concurrent session/reservation starts are serialized. Historical sessions do not block equipment deletion. The place, reservations, sessions, payments and ledger rows are preserved. Use status=retired instead when equipment itself must remain in inventory history. Repeated deletion returns 404.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "204": {
+            "description": "Computer deleted. No response body."
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ]
+      }
+    },
+    "/api/tariffs": {
+      "post": {
+        "tags": [
+          "Tariffs"
+        ],
+        "operationId": "createTariff",
+        "summary": "Create tariff",
+        "description": "Creates a tariff for an existing zone. Name is trimmed; duration is positive INTEGER, price is strictly positive NUMERIC(12,2). The zone/name/duration combination is unique. Omitted is_active defaults to true. No zero-price tariff is allowed: a free session can result from a 100 percent discount.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "201": {
+            "description": "Created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tariff"
+                },
+                "example": {
+                  "tariff_id": 3,
+                  "zone_id": 1,
+                  "name": "Standard 1 hour",
+                  "duration_minutes": 60,
+                  "price": 150.0,
+                  "is_active": true,
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "URL of the created entity.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "/api/tariffs/3"
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "description": "One JSON object. Monetary fields are unquoted decimal JSON numbers with at most two fractional digits and no exponent. Missing mandatory fields are 400; invalid values are 422. No fields may be null.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTariff"
+              },
+              "example": {
+                "zone_id": 1,
+                "name": "Standard 1 hour",
+                "duration_minutes": 60,
+                "price": 150.0,
+                "is_active": true
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Tariffs"
+        ],
+        "operationId": "listTariffs",
+        "summary": "List tariffs",
+        "description": "Returns both active and inactive records unless is_active is specified. Stable tariff_id ASC order, pagination and optional filters; empty results are []. Filters must occur once. zone_id selects the exact zone.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Page in ascending entity ID order; empty results are [].",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Tariff"
+                  }
+                },
+                "example": [
+                  {
+                    "tariff_id": 3,
+                    "zone_id": 1,
+                    "name": "Standard 1 hour",
+                    "duration_minutes": 60,
+                    "price": 150.0,
+                    "is_active": true,
+                    "created_at": "2026-11-16T12:00:00Z",
+                    "updated_at": "2026-11-16T12:00:00Z"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          },
+          {
+            "$ref": "#/components/parameters/TariffZoneFilter"
+          },
+          {
+            "$ref": "#/components/parameters/PricingActiveFilter"
+          }
+        ]
+      }
+    },
+    "/api/tariffs/{id}": {
+      "get": {
+        "tags": [
+          "Tariffs"
+        ],
+        "operationId": "getTariff",
+        "summary": "Get tariff",
+        "description": "Returns the stored record by ID, including inactive records. Optional SQL NULL fields are represented as JSON null.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Stored object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tariff"
+                },
+                "example": {
+                  "tariff_id": 3,
+                  "zone_id": 1,
+                  "name": "Standard 1 hour",
+                  "duration_minutes": 60,
+                  "price": 150.0,
+                  "is_active": true,
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Tariffs"
+        ],
+        "operationId": "updateTariff",
+        "summary": "Update tariff",
+        "description": "Partial update under one transaction and tariff row lock. Omitted fields are preserved, required fields cannot be null, and an empty object is rejected. Changing zone_id or duration_minutes when any session references the tariff returns 409. Name, price and is_active may change for future sessions, while historical base_price, discount_amount, total_price and payments are never updated. Disabling only prevents new uses. Concurrent session pricing reads hold a shared lock so an edit waits or a new session sees the new complete price. The A05 pricing-lock SQL trigger also locks tariff then discount before the existing session validation trigger, including direct SQL session inserts.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Stored object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tariff"
+                },
+                "example": {
+                  "tariff_id": 3,
+                  "zone_id": 1,
+                  "name": "Standard 1 hour",
+                  "duration_minutes": 60,
+                  "price": 150.0,
+                  "is_active": true,
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Exactly one JSON object up to 1 MiB. Unknown fields are rejected.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTariff"
+              },
+              "examples": {
+                "price": {
+                  "summary": "Price for future sessions",
+                  "value": {
+                    "price": 175.5
+                  }
+                },
+                "disable": {
+                  "summary": "Disable future use",
+                  "value": {
+                    "is_active": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Tariffs"
+        ],
+        "operationId": "deleteTariff",
+        "summary": "Delete unused tariff",
+        "description": "Physical deletion is prohibited if any session references this tariff: 409. PostgreSQL foreign keys are the final protection; there is no cascading removal of sessions, payments or ledger entries. Use is_active=false to retain an already used record. Repeated deletion returns 404.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "204": {
+            "description": "Deleted. No response body."
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ]
+      }
+    },
+    "/api/discounts": {
+      "post": {
+        "tags": [
+          "Discounts"
+        ],
+        "operationId": "createDiscount",
+        "summary": "Create discount",
+        "description": "Creates a percent or fixed discount. A null/omitted zone_id makes it global; a non-null zone must exist. Code is unique under UPPER(code). Omitted is_active defaults to true. Only zone_id, max_discount_amount, min_duration_minutes and valid_to may be null. An optional end must follow valid_from after UTC microsecond normalization; expired or future discounts may be stored and are checked when a session starts.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "201": {
+            "description": "Created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Discount"
+                },
+                "example": {
+                  "discount_id": 4,
+                  "zone_id": 1,
+                  "name": "VIP 20 percent",
+                  "code": "VIP20",
+                  "discount_type": "percent",
+                  "value": 20,
+                  "max_discount_amount": 200,
+                  "min_duration_minutes": 60,
+                  "valid_from": "2026-11-01T00:00:00Z",
+                  "valid_to": "2027-01-01T00:00:00Z",
+                  "is_active": true,
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "URL of the created entity.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "/api/discounts/4"
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "description": "One JSON object. Monetary fields are unquoted decimal JSON numbers with at most two fractional digits and no exponent. Missing mandatory fields are 400; invalid values are 422. Only zone_id, max_discount_amount, min_duration_minutes and valid_to may be null.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDiscount"
+              },
+              "example": {
+                "zone_id": 1,
+                "name": "VIP 20 percent",
+                "code": "VIP20",
+                "discount_type": "percent",
+                "value": 20,
+                "max_discount_amount": 200,
+                "min_duration_minutes": 60,
+                "valid_from": "2026-11-01T00:00:00Z",
+                "valid_to": "2027-01-01T00:00:00Z",
+                "is_active": true
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Discounts"
+        ],
+        "operationId": "listDiscounts",
+        "summary": "List discounts",
+        "description": "Returns both active and inactive records unless is_active is specified. Stable discount_id ASC order, pagination and optional filters; empty results are []. Filters must occur once. zone_id deliberately includes both the selected zone and global discounts; no scope is silently excluded without a filter.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Page in ascending entity ID order; empty results are [].",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Discount"
+                  }
+                },
+                "example": [
+                  {
+                    "discount_id": 4,
+                    "zone_id": 1,
+                    "name": "VIP 20 percent",
+                    "code": "VIP20",
+                    "discount_type": "percent",
+                    "value": 20,
+                    "max_discount_amount": 200,
+                    "min_duration_minutes": 60,
+                    "valid_from": "2026-11-01T00:00:00Z",
+                    "valid_to": "2027-01-01T00:00:00Z",
+                    "is_active": true,
+                    "created_at": "2026-11-16T12:00:00Z",
+                    "updated_at": "2026-11-16T12:00:00Z"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          },
+          {
+            "$ref": "#/components/parameters/DiscountZoneFilter"
+          },
+          {
+            "$ref": "#/components/parameters/PricingActiveFilter"
+          },
+          {
+            "$ref": "#/components/parameters/DiscountTypeFilter"
+          }
+        ]
+      }
+    },
+    "/api/discounts/{id}": {
+      "get": {
+        "tags": [
+          "Discounts"
+        ],
+        "operationId": "getDiscount",
+        "summary": "Get discount",
+        "description": "Returns the stored record by ID, including inactive records. Optional SQL NULL fields are represented as JSON null.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Stored object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Discount"
+                },
+                "example": {
+                  "discount_id": 4,
+                  "zone_id": 1,
+                  "name": "VIP 20 percent",
+                  "code": "VIP20",
+                  "discount_type": "percent",
+                  "value": 20,
+                  "max_discount_amount": 200,
+                  "min_duration_minutes": 60,
+                  "valid_from": "2026-11-01T00:00:00Z",
+                  "valid_to": "2027-01-01T00:00:00Z",
+                  "is_active": true,
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Discounts"
+        ],
+        "operationId": "updateDiscount",
+        "summary": "Update discount",
+        "description": "Partial update under one transaction and discount row lock. Omitted fields are preserved; explicit null clears only zone_id, max_discount_amount, min_duration_minutes and valid_to. The entire merged discount and date interval are validated. Code uniqueness remains case-insensitive. Changes and disabling affect only new sessions; historical discount snapshots and payments are untouched. Shared pricing locks serialize edits with session startup. The A05 pricing-lock SQL trigger also locks tariff then discount before the existing session validation trigger, including direct SQL session inserts.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Stored object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Discount"
+                },
+                "example": {
+                  "discount_id": 4,
+                  "zone_id": 1,
+                  "name": "VIP 20 percent",
+                  "code": "VIP20",
+                  "discount_type": "percent",
+                  "value": 20,
+                  "max_discount_amount": 200,
+                  "min_duration_minutes": 60,
+                  "valid_from": "2026-11-01T00:00:00Z",
+                  "valid_to": "2027-01-01T00:00:00Z",
+                  "is_active": true,
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Exactly one JSON object up to 1 MiB. Unknown fields are rejected.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDiscount"
+              },
+              "examples": {
+                "conditions": {
+                  "summary": "New percent for future sessions",
+                  "value": {
+                    "value": 25
+                  }
+                },
+                "global": {
+                  "summary": "Make global and clear optional limits",
+                  "value": {
+                    "zone_id": null,
+                    "max_discount_amount": null,
+                    "min_duration_minutes": null,
+                    "valid_to": null
+                  }
+                },
+                "disable": {
+                  "summary": "Disable future use",
+                  "value": {
+                    "is_active": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Discounts"
+        ],
+        "operationId": "deleteDiscount",
+        "summary": "Delete unused discount",
+        "description": "Physical deletion is prohibited if any session references this discount: 409. PostgreSQL foreign keys are the final protection; there is no cascading removal of sessions, payments or ledger entries. Use is_active=false to retain an already used record. Repeated deletion returns 404.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "204": {
+            "description": "Deleted. No response body."
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -2050,6 +3587,827 @@
           "changed_at"
         ],
         "additionalProperties": false
+      },
+      "Zone": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "zone_id",
+          "name",
+          "description",
+          "is_active",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "zone_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "description": {
+            "type": "string",
+            "nullable": true
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
+        },
+        "example": {
+          "zone_id": 7,
+          "name": "VIP",
+          "description": "High-performance computers",
+          "is_active": true,
+          "created_at": "2026-11-16T12:00:00Z",
+          "updated_at": "2026-11-16T12:00:00Z"
+        }
+      },
+      "CreateZone": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "After trimming surrounding whitespace: 1-80 Unicode characters, valid UTF-8, no NUL character. Invalid values return 422."
+          },
+          "description": {
+            "type": "string",
+            "nullable": true,
+            "description": "Optional. Omission or null stores SQL NULL. Valid UTF-8 without NUL."
+          },
+          "is_active": {
+            "type": "boolean",
+            "default": true
+          }
+        }
+      },
+      "UpdateZone": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "After trimming surrounding whitespace: 1-80 Unicode characters, valid UTF-8, no NUL character. Invalid values return 422."
+          },
+          "description": {
+            "type": "string",
+            "nullable": true,
+            "description": "Omitted: keep existing value. Null: clear to SQL NULL. String: replace description. Valid UTF-8 without NUL."
+          },
+          "is_active": {
+            "type": "boolean",
+            "description": "Omitted: preserve current value. False: deactivate; does not delete the zone."
+          }
+        }
+      },
+      "PlaceStatus": {
+        "type": "string",
+        "enum": [
+          "active",
+          "maintenance",
+          "retired"
+        ],
+        "description": "Operational condition: active, maintenance or retired. active does not imply that the place is currently free."
+      },
+      "Place": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "place_id",
+          "zone_id",
+          "place_number",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "place_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          },
+          "zone_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          },
+          "place_number": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "status": {
+            "$ref": "#/components/schemas/PlaceStatus"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
+        },
+        "example": {
+          "place_id": 12,
+          "zone_id": 1,
+          "place_number": 5,
+          "status": "active",
+          "created_at": "2026-11-16T12:00:00Z",
+          "updated_at": "2026-11-16T12:00:00Z"
+        }
+      },
+      "CreatePlace": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "zone_id",
+          "place_number"
+        ],
+        "properties": {
+          "zone_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          },
+          "place_number": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "maintenance",
+              "retired"
+            ],
+            "description": "Operational condition: active, maintenance or retired. active does not imply that the place is currently free.",
+            "default": "active"
+          }
+        }
+      },
+      "UpdatePlace": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "zone_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807,
+            "description": "Omitted: preserve current zone. Changing zones is prohibited once any session or reservation exists."
+          },
+          "place_number": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "status": {
+            "$ref": "#/components/schemas/PlaceStatus"
+          }
+        }
+      },
+      "Device": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "device_id",
+          "place_id",
+          "inventory_code",
+          "cpu",
+          "gpu",
+          "ram_gb",
+          "storage_gb",
+          "operating_system",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          },
+          "place_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          },
+          "inventory_code": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 60,
+            "description": "Optional unique inventory code. Exact text is preserved, including an empty string; null means no code."
+          },
+          "cpu": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "gpu": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "ram_gb": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 32767
+          },
+          "storage_gb": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true,
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "operating_system": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 100,
+            "description": "Optional exact text; null clears the value."
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeviceStatus"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
+        },
+        "example": {
+          "device_id": 10,
+          "place_id": 5,
+          "inventory_code": "PC-005",
+          "cpu": "Intel Core i7-14700K",
+          "gpu": "NVIDIA RTX 4070",
+          "ram_gb": 32,
+          "storage_gb": 1000,
+          "operating_system": "Windows 11",
+          "status": "working",
+          "created_at": "2026-11-16T12:00:00Z",
+          "updated_at": "2026-11-16T12:00:00Z"
+        }
+      },
+      "DeviceStatus": {
+        "type": "string",
+        "enum": [
+          "working",
+          "maintenance",
+          "retired"
+        ],
+        "description": "Equipment condition: working, maintenance or retired. working does not mean currently unoccupied and is independent of place status."
+      },
+      "CreateDevice": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "place_id",
+          "cpu",
+          "gpu",
+          "ram_gb"
+        ],
+        "properties": {
+          "place_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          },
+          "inventory_code": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 60,
+            "description": "Optional unique inventory code. Exact text is preserved, including an empty string; null means no code."
+          },
+          "cpu": {
+            "type": "string",
+            "description": "After trimming surrounding whitespace: 1-120 Unicode characters, valid UTF-8, no NUL. Missing/null is 400; an invalid value is 422."
+          },
+          "gpu": {
+            "type": "string",
+            "description": "After trimming surrounding whitespace: 1-120 Unicode characters, valid UTF-8, no NUL. Missing/null is 400; an invalid value is 422."
+          },
+          "ram_gb": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 32767
+          },
+          "storage_gb": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true,
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "operating_system": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 100,
+            "description": "Optional exact text; null clears the value."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "working",
+              "maintenance",
+              "retired"
+            ],
+            "description": "Equipment condition: working, maintenance or retired. working does not mean currently unoccupied and is independent of place status.",
+            "default": "working"
+          }
+        }
+      },
+      "UpdateDevice": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "place_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807,
+            "description": "Omitted: keep the current installation. A target place must exist and have no other device. Moving is prohibited while the source has an active session or unexpired pending/confirmed reservation."
+          },
+          "inventory_code": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 60,
+            "description": "Optional unique inventory code. Exact text is preserved, including an empty string; null means no code. Omitted: preserve the current value. Explicit null: clear it."
+          },
+          "cpu": {
+            "type": "string",
+            "description": "After trimming surrounding whitespace: 1-120 Unicode characters, valid UTF-8, no NUL. Missing/null is 400; an invalid value is 422."
+          },
+          "gpu": {
+            "type": "string",
+            "description": "After trimming surrounding whitespace: 1-120 Unicode characters, valid UTF-8, no NUL. Missing/null is 400; an invalid value is 422."
+          },
+          "ram_gb": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 32767
+          },
+          "storage_gb": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true,
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": " Omitted: preserve the current value. Explicit null: clear it."
+          },
+          "operating_system": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 100,
+            "description": "Optional exact text; null clears the value. Omitted: preserve the current value. Explicit null: clear it."
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeviceStatus"
+          }
+        }
+      },
+      "DiscountType": {
+        "type": "string",
+        "enum": [
+          "percent",
+          "fixed"
+        ],
+        "description": "percent applies value percent; fixed applies value currency units. The actual discount is capped by the base price and optional max_discount_amount."
+      },
+      "Tariff": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "tariff_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          },
+          "zone_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "price": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0.01,
+            "maximum": 9999999999.99,
+            "multipleOf": 0.01,
+            "description": "Submit a JSON number in ordinary decimal notation with at most two fractional digits; exponent notation, quoted numbers, non-finite values and extra fractional digits are rejected. The original input is checked as integer kopecks before conversion to the existing model, without silent rounding."
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC3339 timestamp with a timezone. Stored as UTC at PostgreSQL microsecond precision."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC3339 timestamp with a timezone. Stored as UTC at PostgreSQL microsecond precision.",
+            "nullable": true
+          }
+        },
+        "required": [
+          "tariff_id",
+          "zone_id",
+          "name",
+          "duration_minutes",
+          "price",
+          "is_active",
+          "created_at",
+          "updated_at"
+        ],
+        "example": {
+          "tariff_id": 3,
+          "zone_id": 1,
+          "name": "Standard 1 hour",
+          "duration_minutes": 60,
+          "price": 150.0,
+          "is_active": true,
+          "created_at": "2026-11-16T12:00:00Z",
+          "updated_at": "2026-11-16T12:00:00Z"
+        }
+      },
+      "CreateTariff": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "zone_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          },
+          "name": {
+            "type": "string",
+            "description": "After trimming surrounding whitespace: 1-80 Unicode characters, valid UTF-8 and no NUL."
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "price": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0.01,
+            "maximum": 9999999999.99,
+            "multipleOf": 0.01,
+            "description": "Submit a JSON number in ordinary decimal notation with at most two fractional digits; exponent notation, quoted numbers, non-finite values and extra fractional digits are rejected. The original input is checked as integer kopecks before conversion to the existing model, without silent rounding."
+          },
+          "is_active": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "zone_id",
+          "name",
+          "duration_minutes",
+          "price"
+        ]
+      },
+      "UpdateTariff": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "zone_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807,
+            "description": "Changing zone or duration of a tariff already referenced by any session returns 409. Omitted fields are preserved."
+          },
+          "name": {
+            "type": "string",
+            "description": "After trimming surrounding whitespace: 1-80 Unicode characters, valid UTF-8 and no NUL."
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "price": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0.01,
+            "maximum": 9999999999.99,
+            "multipleOf": 0.01,
+            "description": "Submit a JSON number in ordinary decimal notation with at most two fractional digits; exponent notation, quoted numbers, non-finite values and extra fractional digits are rejected. The original input is checked as integer kopecks before conversion to the existing model, without silent rounding. Changes apply to future sessions; historical sessions/payments are never rewritten."
+          },
+          "is_active": {
+            "type": "boolean"
+          }
+        },
+        "minProperties": 1
+      },
+      "Discount": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "discount_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          },
+          "zone_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807,
+            "nullable": true,
+            "description": "null means a global discount for every zone. Omitted PATCH preserves the current scope; explicit null makes it global."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "description": "Unique under PostgreSQL UPPER(code), without regard to letter case."
+          },
+          "discount_type": {
+            "$ref": "#/components/schemas/DiscountType"
+          },
+          "value": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0.01,
+            "maximum": 9999999999.99,
+            "multipleOf": 0.01,
+            "description": "Submit a JSON number in ordinary decimal notation with at most two fractional digits; exponent notation, quoted numbers, non-finite values and extra fractional digits are rejected. The original input is checked as integer kopecks before conversion to the existing model, without silent rounding. For percent, value must be at most 100; fixed values are capped by the base session price when applied."
+          },
+          "max_discount_amount": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0,
+            "maximum": 9999999999.99,
+            "multipleOf": 0.01,
+            "description": "Submit a JSON number in ordinary decimal notation with at most two fractional digits; exponent notation, quoted numbers, non-finite values and extra fractional digits are rejected. The original input is checked as integer kopecks before conversion to the existing model, without silent rounding.",
+            "nullable": true
+          },
+          "min_duration_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "nullable": true
+          },
+          "valid_from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC3339 timestamp with a timezone. Stored as UTC at PostgreSQL microsecond precision."
+          },
+          "valid_to": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC3339 timestamp with a timezone. Stored as UTC at PostgreSQL microsecond precision. Non-null end must be strictly later than valid_from after microsecond normalization.",
+            "nullable": true
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC3339 timestamp with a timezone. Stored as UTC at PostgreSQL microsecond precision."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC3339 timestamp with a timezone. Stored as UTC at PostgreSQL microsecond precision.",
+            "nullable": true
+          }
+        },
+        "required": [
+          "discount_id",
+          "zone_id",
+          "name",
+          "code",
+          "discount_type",
+          "value",
+          "max_discount_amount",
+          "min_duration_minutes",
+          "valid_from",
+          "valid_to",
+          "is_active",
+          "created_at",
+          "updated_at"
+        ],
+        "example": {
+          "discount_id": 4,
+          "zone_id": 1,
+          "name": "VIP 20 percent",
+          "code": "VIP20",
+          "discount_type": "percent",
+          "value": 20,
+          "max_discount_amount": 200,
+          "min_duration_minutes": 60,
+          "valid_from": "2026-11-01T00:00:00Z",
+          "valid_to": "2027-01-01T00:00:00Z",
+          "is_active": true,
+          "created_at": "2026-11-16T12:00:00Z",
+          "updated_at": "2026-11-16T12:00:00Z"
+        }
+      },
+      "CreateDiscount": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "zone_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807,
+            "nullable": true,
+            "description": "null means a global discount for every zone. Omitted PATCH preserves the current scope; explicit null makes it global."
+          },
+          "name": {
+            "type": "string",
+            "description": "After trimming surrounding whitespace: 1-100 Unicode characters, valid UTF-8 and no NUL."
+          },
+          "code": {
+            "type": "string",
+            "description": "After trimming surrounding whitespace: 1-40 Unicode characters, valid UTF-8 and no NUL. Letter case is preserved; uniqueness uses UPPER(code)."
+          },
+          "discount_type": {
+            "$ref": "#/components/schemas/DiscountType"
+          },
+          "value": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0.01,
+            "maximum": 9999999999.99,
+            "multipleOf": 0.01,
+            "description": "Submit a JSON number in ordinary decimal notation with at most two fractional digits; exponent notation, quoted numbers, non-finite values and extra fractional digits are rejected. The original input is checked as integer kopecks before conversion to the existing model, without silent rounding. For percent, value must be at most 100; fixed values are capped by the base session price when applied."
+          },
+          "max_discount_amount": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0,
+            "maximum": 9999999999.99,
+            "multipleOf": 0.01,
+            "description": "Submit a JSON number in ordinary decimal notation with at most two fractional digits; exponent notation, quoted numbers, non-finite values and extra fractional digits are rejected. The original input is checked as integer kopecks before conversion to the existing model, without silent rounding.",
+            "nullable": true
+          },
+          "min_duration_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "nullable": true
+          },
+          "valid_from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC3339 timestamp with a timezone. Stored as UTC at PostgreSQL microsecond precision."
+          },
+          "valid_to": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC3339 timestamp with a timezone. Stored as UTC at PostgreSQL microsecond precision. Non-null end must be strictly later than valid_from after microsecond normalization.",
+            "nullable": true
+          },
+          "is_active": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "name",
+          "code",
+          "discount_type",
+          "value",
+          "valid_from"
+        ]
+      },
+      "UpdateDiscount": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "zone_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807,
+            "nullable": true,
+            "description": "null means a global discount for every zone. Omitted PATCH preserves the current scope; explicit null makes it global. Omitted: preserve. Explicit null: clear."
+          },
+          "name": {
+            "type": "string",
+            "description": "After trimming surrounding whitespace: 1-100 Unicode characters, valid UTF-8 and no NUL."
+          },
+          "code": {
+            "type": "string",
+            "description": "After trimming surrounding whitespace: 1-40 Unicode characters, valid UTF-8 and no NUL. Letter case is preserved; uniqueness uses UPPER(code)."
+          },
+          "discount_type": {
+            "$ref": "#/components/schemas/DiscountType"
+          },
+          "value": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0.01,
+            "maximum": 9999999999.99,
+            "multipleOf": 0.01,
+            "description": "Submit a JSON number in ordinary decimal notation with at most two fractional digits; exponent notation, quoted numbers, non-finite values and extra fractional digits are rejected. The original input is checked as integer kopecks before conversion to the existing model, without silent rounding. For percent, value must be at most 100; fixed values are capped by the base session price when applied."
+          },
+          "max_discount_amount": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0,
+            "maximum": 9999999999.99,
+            "multipleOf": 0.01,
+            "description": "Submit a JSON number in ordinary decimal notation with at most two fractional digits; exponent notation, quoted numbers, non-finite values and extra fractional digits are rejected. The original input is checked as integer kopecks before conversion to the existing model, without silent rounding. Omitted: preserve. Explicit null: clear.",
+            "nullable": true
+          },
+          "min_duration_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "nullable": true,
+            "description": " Omitted: preserve. Explicit null: clear."
+          },
+          "valid_from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC3339 timestamp with a timezone. Stored as UTC at PostgreSQL microsecond precision. The entire merged date interval is validated after a partial update."
+          },
+          "valid_to": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC3339 timestamp with a timezone. Stored as UTC at PostgreSQL microsecond precision. Non-null end must be strictly later than valid_from after microsecond normalization. Omitted: preserve. Explicit null: clear.",
+            "nullable": true
+          },
+          "is_active": {
+            "type": "boolean"
+          }
+        },
+        "minProperties": 1
       }
     },
     "parameters": {
@@ -2097,6 +4455,86 @@
         },
         "example": "demo-topup-2026-11-16-001",
         "description": "Exactly one key, 1-150 characters, without control characters or leading/trailing whitespace. Same key/user/amount/method replays the original result; conflicting content returns 409."
+      },
+      "PlaceZoneFilter": {
+        "name": "zone_id",
+        "in": "query",
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "description": "Optional existing-or-absent positive zone ID; specified at most once. A missing zone produces an empty list, not 404."
+      },
+      "PlaceStatusFilter": {
+        "name": "status",
+        "in": "query",
+        "schema": {
+          "$ref": "#/components/schemas/PlaceStatus"
+        },
+        "description": "Optional exact operational status, specified at most once. An empty or unknown value returns 400."
+      },
+      "DevicePlaceFilter": {
+        "name": "place_id",
+        "in": "query",
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "description": "Optional positive place ID, specified at most once. A valid ID with no matching equipment returns []."
+      },
+      "DeviceStatusFilter": {
+        "name": "status",
+        "in": "query",
+        "schema": {
+          "$ref": "#/components/schemas/DeviceStatus"
+        },
+        "description": "Optional exact equipment status, specified at most once. Empty/unknown values return 400."
+      },
+      "TariffZoneFilter": {
+        "name": "zone_id",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "description": "Positive existing-or-absent zone ID; exact zone filtering. Specify once. An absent matching zone produces []."
+      },
+      "DiscountZoneFilter": {
+        "name": "zone_id",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "description": "Positive zone ID; includes discounts for this zone OR global discounts with zone_id=null. Without the filter all scopes are included. Specify once."
+      },
+      "PricingActiveFilter": {
+        "name": "is_active",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "boolean"
+        },
+        "description": "Optional literal true or false, specified once. Omitted: include active and inactive records."
+      },
+      "DiscountTypeFilter": {
+        "name": "discount_type",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "$ref": "#/components/schemas/DiscountType"
+        },
+        "description": "Optional percent or fixed, specified once."
       }
     },
     "responses": {

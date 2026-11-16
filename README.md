@@ -6,6 +6,11 @@
 pc-club/
 ├── cmd/server/
 │   ├── main.go              # точка входа, HTTP-сервер
+│   ├── zone_handlers.go     # A02: HTTP-маршруты CRUD зон
+│   ├── place_handlers.go    # A03: CRUD компьютерных мест и фильтры
+│   ├── device_handlers.go   # A04: CRUD оборудования и безопасное перемещение
+│   ├── tariff_handlers.go   # A05: CRUD тарифов и фильтры
+│   ├── discount_handlers.go # A05: CRUD скидок и nullable PATCH
 │   ├── user_handlers.go     # HTTP-маршруты CRUD пользователей, баланса и истории
 │   ├── product_handlers.go  # HTTP-маршруты товаров и пополнения склада
 │   ├── order_handlers.go    # HTTP-маршруты заказов и истории пользователя
@@ -28,6 +33,11 @@ pc-club/
 │   │   ├── money_repository.go       # MoneyRepository (payments/balance_transactions/products/orders)
 │   │   └── order_repository.go       # SQL заказов и позиций, реализация MoneyRepository
 │   └── service/
+│       ├── zone_usecase.go           # A02: CRUD зон, валидация, блокировка при PATCH
+│       ├── place_usecase.go          # A03: CRUD мест, ограничения сессий и бронирований
+│       ├── device_usecase.go         # A04: оборудование, NULL-поля, состояния и перемещение
+│       ├── tariff_usecase.go         # A05: тарифы и защита истории сессий
+│       ├── discount_usecase.go       # A05: условия скидок, даты и точные суммы
 │       ├── user_usecase.go           # CRUD пользователей, bcrypt, аудит, чтение баланса
 │       ├── balance_usecase.go        # пополнение баланса, защита от повтора, история операций
 │       ├── product_usecase.go        # CRUD товаров и управление остатками
@@ -35,7 +45,7 @@ pc-club/
 │       ├── session_usecase.go        # бизнес-логика сессий
 │       └── audit_usecase.go          # проверка фильтра и пагинации финансового аудита
 ├── SQL_Scripts/
-│   ├── install.sql          # установка всей части B в новую пустую БД
+│   ├── install.sql          # установка схемы и обновлений в новую пустую БД
 │   ├── upgrade.sql          # повторяемое обновление существующей схемы
 │   ├── create_comp_club.sql  # схема PostgreSQL, VIEW и MATERIALIZED VIEW
 │   ├── demo_data.sql         # семенные данные
@@ -45,6 +55,7 @@ pc-club/
 │   ├── b10_integrity.sql     # усиление финансовых триггеров
 │   ├── b11_financial_audit.sql # финансовый аудит и защита журнала
 │   ├── b12_performance.sql  # обоснованный индекс финансового аудита
+│   ├── a05_pricing_locks.sql # блокировки тарифов/скидок при создании сессий
 │   ├── explain_queries.sql  # EXPLAIN ANALYZE важных SELECT-запросов
 │   └── tests/b10_financial_tests.sql # SQL-проверки с откатом тестовых данных
 ├── docs/
@@ -120,6 +131,769 @@ pc-club/
 проверьте доступность PostgreSQL, например
 `pg_isready -h ИМЯ_СЕРВЕРА -p 5432 -t 5`. Открытый TCP-порт сам по себе
 не означает, что PostgreSQL отвечает на запросы протокола.
+
+## A02: CRUD зон компьютерного клуба
+
+Модуль управляет зонами: общий зал, VIP-зал, турнирная зона. Используется
+существующая таблица `zones`; её схема и внешние ключи не изменяются.
+Реализация A02 не добавляет управление местами, устройствами или тарифами.
+
+| Метод | Маршрут | Результат |
+|---|---|---|
+| `POST` | `/api/zones` | Создание, `201`, объект зоны и `Location: /api/zones/{id}` |
+| `GET` | `/api/zones?limit=50&offset=0` | Список, `200`, сортировка `zone_id ASC` |
+| `GET` | `/api/zones/{id}` | Одна зона, `200` |
+| `PATCH` | `/api/zones/{id}` | Частичное изменение, `200`, обновлённый объект |
+| `DELETE` | `/api/zones/{id}` | Удаление свободной зоны, `204`, без тела |
+
+Название обязательно: после удаления пробелов по краям от 1 до 80 символов.
+Длина считается в символах Unicode, а не байтах. Названия уникальны согласно
+существующему `UNIQUE(name)` PostgreSQL, с учётом регистра. Описание необязательно;
+при создании пропущенное описание и `null` сохраняются как SQL `NULL`.
+Без `is_active` новая зона активна (`true`). Для списка `limit` от 1 до 100,
+по умолчанию 50; `offset` от 0, по умолчанию 0. Пустая страница — `[]`.
+
+Пример тела `POST /api/zones`:
+
+```json
+{
+  "name": "VIP-зал",
+  "description": "Компьютеры повышенной производительности",
+  "is_active": true
+}
+```
+
+Пример ответа `201`:
+
+```json
+{
+  "zone_id": 7,
+  "name": "VIP-зал",
+  "description": "Компьютеры повышенной производительности",
+  "is_active": true,
+  "created_at": "2026-11-16T12:00:00Z",
+  "updated_at": "2026-11-16T12:00:00Z"
+}
+```
+
+В PATCH отсутствие поля оставляет прежнее значение. `{"description":null}`
+очищает описание, `{"description":"Новое описание"}` заменяет его,
+`{"is_active":false}` отключает зону. Значения `null` для `name` и `is_active`
+не разрешены. Пустое изменение `{}`, неизвестные поля, неправильные типы,
+несколько JSON-значений подряд и тело больше 1 МиБ отклоняются.
+
+Удаление и отключение — разные операции. Внешние ключи на `zones` защищают
+связанные места, тарифы, скидки и другие существующие связи. Используемую зону
+удалить нельзя: сервер возвращает `409`, связанные строки не удаляются.
+Такую зону можно сохранить и отключить через `PATCH` с `is_active=false`.
+Отдельные проверки «есть ли связи» перед удалением не заменяют ограничения
+PostgreSQL: именно внешний ключ защищает и при конкурентном создании связи.
+
+Ошибки имеют общий JSON-формат `{"error":"описание"}`:
+
+| Статус | Причина |
+|---|---|
+| `400` | Некорректный ID, JSON, пагинация или пустой PATCH |
+| `404` | Зона не найдена |
+| `405` | Метод не поддерживается; заголовок `Allow` содержит допустимые методы |
+| `409` | Повторное название или удаление зоны со связями |
+| `422` | Недопустимое название или описание |
+| `500` | Внутренняя ошибка; SQL и подробности подключения не раскрываются |
+
+Проверка через PowerShell после обычного запуска сервера:
+
+```powershell
+$base = 'http://localhost:8080'
+$body = @{ name = ' VIP-зал '; description = 'Быстрые компьютеры' } | ConvertTo-Json
+$zone = Invoke-RestMethod -Method Post -Uri "$base/api/zones" `
+    -ContentType 'application/json; charset=utf-8' -Body $body
+$zoneId = $zone.zone_id
+Invoke-RestMethod -Uri "$base/api/zones?limit=10&offset=0"
+Invoke-RestMethod -Uri "$base/api/zones/$zoneId"
+Invoke-RestMethod -Method Patch -Uri "$base/api/zones/$zoneId" `
+    -ContentType 'application/json' -Body '{"description":null,"is_active":false}'
+# Успех только если к этой зоне не привязаны места, тарифы или скидки.
+Invoke-RestMethod -Method Delete -Uri "$base/api/zones/$zoneId"
+```
+
+Все пять операций находятся в группе **Zones** общего Swagger UI:
+`http://localhost:8080/swagger/`. Разверните операцию → **Try it out** →
+**Execute**. POST, PATCH и DELETE действительно изменяют демонстрационную БД.
+Спецификация: `http://localhost:8080/swagger/openapi.json`.
+Авторизация A02 не добавляется; для демонстрации используйте localhost
+или доверенную среду с тестовыми данными.
+
+Путь запроса: `cmd/server/zone_handlers.go` проверяет HTTP и JSON →
+`internal/service/zone_usecase.go` проверяет бизнес-правила →
+`internal/repository/zone_repository.go` выполняет параметризованный SQL →
+PostgreSQL возвращает результат → handler преобразует его в JSON.
+`internal/di/container.go` создаёт `ZoneUseCase` с существующим `ZoneRepository`
+и общим пулом БД; `newServerMux()` в `cmd/server/main.go` подключает маршруты.
+PATCH читает строку с блокировкой `FOR UPDATE` и сохраняет изменения
+в одной транзакции, чтобы параллельные частичные изменения не теряли поля.
+Время `updated_at` обновляет уже существующий SQL-триггер.
+Прежние методы работы с зонами, местами и устройствами сохраняются.
+
+Unit- и HTTP-тесты находятся в `zone_usecase_test.go` и `zone_handlers_test.go`;
+проверки с настоящей PostgreSQL — в `zone_integration_test.go`.
+`cmd/server/zone_api_integration_test.go` проверяет CRUD через настоящий
+HTTP-сервер, DI, сервис и PostgreSQL, включая NULL, откат изменения с повторным
+названием и конфликт удаления связанной зоны.
+Команды из корня проекта:
+
+```powershell
+go test ./...
+go vet ./...
+go build ./cmd/server
+$env:TEST_POSTGRES_URL = 'postgres://test_admin:password@localhost:5432/postgres?sslmode=disable'
+go test -tags integration ./... -count=1
+```
+
+Для интеграционных тестов нужна отдельная тестовая PostgreSQL с `CREATEDB`
+и возможностью установить `btree_gist`. Каждый тест создаёт случайно названную
+базу и удаляет только её; схема не загружается в переданную административную
+базу. Без `TEST_POSTGRES_URL` PostgreSQL-тесты пропускаются.
+
+Спецификация A02 прошла внешнюю проверку OpenAPI 3.0.3. Тесты документации
+сопоставили все маршруты и поля ответа с Go-кодом; headless-проверка
+Microsoft Edge отобразила все 27 операций общей спецификации, включая зоны,
+и кнопку Try it out. При проверке A02 прошли `go test ./... -count=1`,
+`go vet ./...`, `go vet -tags integration ./...`, сборка
+`go build -o bin/pcclub.exe ./cmd/server` и полный
+`go test -tags integration ./... -count=1` на отдельной PostgreSQL 18.6.
+Общий прогон включал существующие тесты сессий и B02–B12.
+
+## A03: CRUD компьютерных мест
+
+Место — физическая позиция в зоне клуба; компьютер устанавливается отдельно.
+Для создания места оборудование не требуется. Используются существующие
+таблица `places`, модель `model.Place` и `ZoneRepository`, без изменения схемы БД.
+
+| Метод | Маршрут | Результат |
+|---|---|---|
+| `POST` | `/api/places` | Создание, `201`, объект места и `Location: /api/places/{id}` |
+| `GET` | `/api/places?limit=50&offset=0` | Список, `200`, сортировка `place_id ASC` |
+| `GET` | `/api/places/{id}` | Одно место, `200` |
+| `PATCH` | `/api/places/{id}` | Частичное изменение, `200`, обновлённый объект |
+| `DELETE` | `/api/places/{id}` | Физическое удаление свободного от связей места, `204` без тела |
+
+Обязательные поля POST: `zone_id` существующей зоны и `place_number` от 1
+до 2147483647. Номер уникален внутри зоны; в другой зоне он может повторяться.
+Поле `status` необязательно: при отсутствии используется `active`. Допустимые значения:
+
+| Статус | Назначение |
+|---|---|
+| `active` | Место работает; это не означает, что оно свободно сейчас |
+| `maintenance` | Место на обслуживании |
+| `retired` | Место выведено из эксплуатации |
+
+Пример создания:
+
+```http
+POST /api/places
+Content-Type: application/json
+
+{"zone_id":1,"place_number":5,"status":"active"}
+```
+
+Пример ответа (ID и даты условные):
+
+```json
+{
+  "place_id": 12,
+  "zone_id": 1,
+  "place_number": 5,
+  "status": "active",
+  "created_at": "2026-11-16T12:00:00Z",
+  "updated_at": "2026-11-16T12:00:00Z"
+}
+```
+
+GET списка принимает необязательные `zone_id` и `status`, например
+`/api/places?zone_id=1&status=active&limit=10&offset=0`.
+`limit`: по умолчанию 50, диапазон 1–100; `offset`: по умолчанию 0,
+неотрицательный. Фильтры указываются не более одного раза, зона — положительный
+BIGINT, статус — одно из трёх точных значений выше. Некорректные фильтры дают
+`400`. Нет подходящих записей, включая отсутствующую зону в фильтре: `200` и `[]`.
+Поиск свободных мест на заданное время сюда не входит.
+
+PATCH разрешает `zone_id`, `place_number`, `status`. Отсутствующие поля
+сохраняются; `{}`, неизвестные поля, `null`, неверные JSON-типы, несколько
+JSON-значений подряд и тело больше 1 МиБ отклоняются с `400`.
+Пример: `{"status":"maintenance"}`. Правила изменения:
+
+- Нельзя переводить место в `maintenance` или `retired`, пока идёт активная сессия.
+- Ожидающее (`pending`) или подтверждённое (`confirmed`) бронирование с ещё
+  не наступившим `ends_at` также запрещает такое изменение; учитываются
+  будущие и уже начавшиеся бронирования. Истёкшее или отменённое бронирование
+  само по себе не запрещает отключение.
+- Перенос в другую зону запрещён при любой истории сессий или бронирований,
+  в том числе завершённых и отменённых. Ссылки на старые тарифы и историю сохраняются.
+- Новая зона должна существовать; пара `(zone_id, place_number)` остаётся уникальной.
+
+Проверки и UPDATE выполняются в одной транзакции с блокировкой строки места
+`FOR UPDATE`. Существующие SQL-триггеры создания сессий и бронирований
+блокируют ту же строку: параллельный запрос сначала дожидается предыдущего,
+затем проверяет актуальное состояние. `updated_at` меняет существующий триггер.
+Отдельные миграции для A03 не нужны.
+
+DELETE запрещён, если есть связанные `devices`, `reservations` или `sessions`,
+независимо от их статуса. Внешние ключи PostgreSQL остаются окончательной
+защитой и возвращаются клиенту как `409`; каскадного удаления нет.
+`status=retired` сохраняет место и его историю, а не удаляет их.
+
+| HTTP | Причина |
+|---|---|
+| `400` | ID, JSON, неизвестные/null-поля, отсутствие обязательных полей, пустой PATCH, фильтры или пагинация |
+| `404` | Место или целевая зона не найдены |
+| `405` | Метод не поддерживается; заголовок `Allow` перечисляет допустимые |
+| `409` | Повтор номера в зоне, связи при удалении, активная сессия/бронь, перенос места с историей или конфликт транзакций |
+| `422` | Недопустимый номер, zone_id или статус корректного JSON-типа |
+| `500` | Внутренняя ошибка; SQL и параметры подключения не раскрываются |
+
+Файлы и функции модуля:
+
+- `cmd/server/place_handlers.go`: `registerPlaceRoutes`, обработчики CRUD,
+  `create`, `list`, `get`, `update`, `delete`; `publicPlace` формирует DTO,
+  `placeIDFromRequest` и `placeFilterFromRequest` разбирают параметры,
+  `writePlaceServiceError` преобразует сервисные ошибки в HTTP.
+- `internal/service/place_usecase.go`: `NewPlaceUseCase` создаёт сервис;
+  `CreatePlace`, `GetPlace`, `ListPlaces`, `UpdatePlace`, `DeletePlace`
+  выполняют CRUD с согласованной проверкой связей. `validatePlace` и
+  `validPlaceStatus` проверяют значения, `placeError` преобразует ошибки БД.
+- `internal/repository/zone_repository.go`: прежние `CreatePlace`, `GetPlaceByID`
+  и новые `ListPlaces`, `GetPlaceByIDForUpdate`, `GetPlaceUsage`, `UpdatePlace`,
+  `DeletePlace`; только параметризованные SQL-запросы. `scanPlace` считывает
+  одну строку в существующую модель `model.Place`.
+- `internal/di/container.go` создаёт `PlaceUseCase` из существующего репозитория
+  и общего пула. `newServerMux()` в `cmd/server/main.go` подключает пять маршрутов.
+
+Путь запроса: HTTP → `place_handlers.go` (JSON и параметры) →
+`place_usecase.go` (правила и транзакция) → `zone_repository.go` (SQL) →
+PostgreSQL → модель → публичный DTO → JSON и HTTP-статус.
+
+Демонстрация преподавателю после обычного запуска приложения:
+
+1. Откройте `http://localhost:8080/swagger/`, создайте зону в **Zones** и запомните `zone_id`.
+2. В **Places → createPlace → Try it out** создайте место с этим `zone_id`
+   и `place_number: 5`; `status` можно опустить. Ответ `201`, статус `active`.
+3. Повторите создание той же пары: `409`. В другой зоне номер 5 разрешён.
+4. Проверьте **getPlace** и **listPlaces** с `zone_id`, `status`, `limit`, `offset`.
+5. В **updatePlace** отправьте `{"status":"maintenance"}` и проверьте сохранение номера.
+6. Удалите место без связей через **deletePlace**: `204`; повторный GET вернёт `404`.
+   На существующем месте с оборудованием или историей DELETE даст `409`.
+
+Пример проверки через PowerShell:
+
+```powershell
+$base = 'http://localhost:8080'
+$body = @{ zone_id = 1; place_number = 5 } | ConvertTo-Json
+$place = Invoke-RestMethod -Method Post -Uri "$base/api/places" `
+    -ContentType 'application/json' -Body $body
+$placeId = $place.place_id
+Invoke-RestMethod -Uri "$base/api/places/$placeId"
+Invoke-RestMethod -Uri "$base/api/places?zone_id=1&status=active&limit=10&offset=0"
+Invoke-RestMethod -Method Patch -Uri "$base/api/places/$placeId" `
+    -ContentType 'application/json' -Body '{"status":"maintenance"}'
+Invoke-RestMethod -Method Delete -Uri "$base/api/places/$placeId"
+```
+
+Тесты: `internal/service/place_usecase_test.go`, `cmd/server/place_handlers_test.go`,
+`internal/service/place_integration_test.go` и `cmd/server/place_api_integration_test.go`.
+Интеграционные тесты используют случайно названную отдельную БД, не изменяя
+базу из `TEST_POSTGRES_URL`; без этой переменной они пропускаются.
+
+```powershell
+go test ./...
+go vet ./...
+go build -o bin/pcclub.exe ./cmd/server
+$env:TEST_POSTGRES_URL = 'postgres://test_admin:password@localhost:5432/postgres?sslmode=disable'
+go test -tags integration ./... -count=1
+go vet -tags integration ./...
+```
+
+Для PostgreSQL-тестов нужна отдельная тестовая PostgreSQL, роль с `CREATEDB`
+и возможность установить `btree_gist`. Полный прогон проверяет также A02,
+игровые сессии и готовые финансовые модули B02–B12.
+Спецификация A03 прошла внешний валидатор OpenAPI 3.0.3 и тесты соответствия
+маршрутам/DTO; headless-проверка Microsoft Edge отобразила все 32 операции,
+группу Places и кнопку Try it out. Проверка не отправляет CRUD-запросы.
+При проверке A03 прошли `go test ./... -count=1`, `go vet ./...`,
+`go vet -tags integration ./...`, сборка `go build -o bin/pcclub.exe ./cmd/server`
+и полный `go test -tags integration ./... -count=1` на отдельной PostgreSQL 18.6.
+Проверены также четыре конкурентных сценария с настоящими блокировками:
+обе очередности PATCH относительно начала сессии и создания бронирования.
+Тесты подтверждают ожидание через `pg_stat_activity`, сохранение корректного
+статуса места и откат отклонённой операции.
+Обработка оборудования, API бронирований и поиск свободных мест остаются
+за пределами A03; авторизация использует общие текущие правила проекта.
+
+## A04: CRUD оборудования компьютерного клуба
+
+Место (`places`) — позиция в зоне, компьютер (`devices`) — физическое
+оборудование на этой позиции. На месте может находиться не более одного
+компьютера. Регистрация оборудования разрешена также на неактивном месте
+или в неактивной зоне: пригодность для игровой сессии проверяется отдельно.
+Используются существующая таблица `devices`, модель `model.Device` и
+`ZoneRepository`. Структура таблиц не меняется.
+
+| Метод | Маршрут | Результат |
+|---|---|---|
+| `POST` | `/api/devices` | Создание, `201`, объект компьютера и `Location: /api/devices/{id}` |
+| `GET` | `/api/devices?limit=50&offset=0` | Список, `200`, сортировка `device_id ASC` |
+| `GET` | `/api/devices/{id}` | Один компьютер, `200` |
+| `PATCH` | `/api/devices/{id}` | Частичное изменение характеристик, статуса или места, `200` |
+| `DELETE` | `/api/devices/{id}` | Безопасное физическое удаление, `204` без тела |
+
+Обязательные поля POST: положительный `place_id`, непустые `cpu`, `gpu`
+и `ram_gb` от 1 до 32767. CPU/GPU обрезаются по краям и должны содержать
+от 1 до 120 Unicode-символов. Строки должны быть корректным UTF-8 без NUL.
+`storage_gb` — от 1 до 2147483647 либо NULL. `inventory_code` необязателен,
+уникален при наличии, максимум 60 символов; `operating_system` — максимум
+100 символов. Необязательные строки сохраняются точно, включая пустую строку;
+пустая строка отличается от NULL. Несколько компьютеров могут не иметь
+инвентарного номера, но одинаковый непустой или пустой номер уникален по БД.
+
+| Статус компьютера | Значение |
+|---|---|
+| `working` | Исправен; используется по умолчанию, если статус не передан |
+| `maintenance` | На обслуживании |
+| `retired` | Выведен из эксплуатации, но остаётся в инвентарном учёте |
+
+Статус оборудования не равен статусу места и не показывает занятость.
+Компьютер `working` может быть занят сессией. Явно переданный пустой или
+неизвестный статус отклоняется; изменение CPU/GPU/RAM не меняет статус.
+
+Пример создания (место 5 должно существовать):
+
+```http
+POST /api/devices
+Content-Type: application/json
+
+{
+  "place_id": 5,
+  "inventory_code": "PC-005",
+  "cpu": "Intel Core i7-14700K",
+  "gpu": "NVIDIA RTX 4070",
+  "ram_gb": 32,
+  "storage_gb": 1000,
+  "operating_system": "Windows 11"
+}
+```
+
+Ответ `201` (ID и даты условные):
+
+```json
+{
+  "device_id": 10,
+  "place_id": 5,
+  "inventory_code": "PC-005",
+  "cpu": "Intel Core i7-14700K",
+  "gpu": "NVIDIA RTX 4070",
+  "ram_gb": 32,
+  "storage_gb": 1000,
+  "operating_system": "Windows 11",
+  "status": "working",
+  "created_at": "2026-11-16T12:00:00Z",
+  "updated_at": "2026-11-16T12:00:00Z"
+}
+```
+
+GET списка принимает `place_id`, `status`, `limit`, `offset`, например
+`/api/devices?place_id=5&status=working&limit=10&offset=0`.
+Фильтр места — положительный BIGINT, статус — точное значение из таблицы.
+`limit` по умолчанию 50, диапазон 1–100; `offset` по умолчанию 0,
+неотрицательный. Каждый параметр передаётся не более одного раза.
+Некорректные фильтры дают `400`. Пустая страница и фильтр по отсутствующему
+месту возвращают `200` и `[]`. Поиск доступности по времени относится к A06.
+
+PATCH разрешает восемь полей: `place_id`, `inventory_code`, `cpu`, `gpu`,
+`ram_gb`, `storage_gb`, `operating_system`, `status`. Отсутствующее поле
+сохраняется; для трёх необязательных полей NULL очищает значение:
+
+```json
+{"inventory_code":null,"storage_gb":null,"operating_system":null}
+```
+
+Примеры других изменений: `{"gpu":"NVIDIA RTX 4080","ram_gb":64}`,
+`{"status":"maintenance"}`, `{"place_id":6}`. NULL для обязательных полей,
+неизвестные поля, `{}`, неверные JSON-типы, несколько JSON-значений подряд
+и тело больше 1 МиБ отклоняются с `400`. Дату `updated_at` меняет уже
+существующий SQL-триггер.
+
+Правила состояния, перемещения и удаления:
+
+- Перевод `working` в `maintenance`/`retired` запрещён, если на исходном месте
+  есть активная сессия либо `pending`/`confirmed` бронирование с ещё не
+  наступившим `ends_at`. Учитываются будущие и уже начавшиеся бронирования.
+- Перемещение запрещено при таких же операциях на исходном месте. Целевое
+  место должно существовать и не содержать другого компьютера.
+- DELETE проверяет отсутствие активной сессии и незавершённых блокирующих
+  бронирований. Завершённые сессии сами по себе не запрещают обслуживание,
+  перемещение или удаление компьютера.
+- Исторические `place_id` в сессиях и бронированиях не переписываются.
+  DELETE не удаляет место, сессии, бронирования, платежи и проводки.
+  Для сохранения самого компьютера в инвентарном учёте используется `retired`.
+
+Создание, изменение и удаление выполняются в транзакции. Сначала блокируются
+строки исходного и целевого места в порядке возрастания ID, затем строка
+компьютера. После блокировок установка проверяется повторно: если другой
+запрос успел переместить компьютер, возвращается `409`. Проверки игровых
+операций и запись выполняются под теми же блокировками. Существующие
+SQL-триггеры сессий и бронирований блокируют строку места до проверки рабочего
+компьютера; это согласует A04 с конкурентным стартом игровых операций.
+Ограничения UNIQUE и FK остаются окончательной защитой.
+
+| HTTP | Причина |
+|---|---|
+| `400` | ID, JSON, обязательное поле отсутствует, запрещённый NULL, пустой PATCH, фильтр или пагинация |
+| `404` | Компьютер или целевое место не найдены |
+| `405` | Метод не поддерживается; допустимые методы перечислены в `Allow` |
+| `409` | Место занято другим компьютером, повтор инвентарного номера, активная сессия/бронь, конфликт транзакций или связей |
+| `422` | Недопустимая характеристика, статус, place_id или объём памяти корректного JSON-типа |
+| `500` | Внутренняя ошибка без SQL и параметров подключения в ответе |
+
+Файлы и назначение функций:
+
+- `cmd/server/device_handlers.go`: пять HTTP-обработчиков, `registerDeviceRoutes`,
+  `publicDevice` для публичного DTO, `deviceIDFromRequest` и
+  `deviceFilterFromRequest` для параметров, `decodeDeviceJSON` для nullable JSON,
+  `writeDeviceServiceError` для безопасных HTTP-ошибок.
+- `internal/service/device_usecase.go`: `NewDeviceUseCase`, `CreateDevice`,
+  `GetDevice`, `ListDevices`, `UpdateDevice`, `DeleteDevice`; валидация,
+  NULL-семантика, транзакции, блокировки и проверка игровых операций.
+  `lockDevice` захватывает места и компьютер с повторной проверкой установки;
+  `requireEmptyDevicePlace` и `requireIdleDevicePlace` проверяют целевое место
+  и игровые операции. `hasDeviceChanges` и `applyDeviceUpdate` обрабатывают
+  частичный ввод; `validateDevice`, `validDeviceText`, `validDeviceStatus`
+  проверяют поля; `deviceError` преобразует ожидаемые ошибки PostgreSQL.
+- `internal/repository/zone_repository.go`: прежние `CreateDevice`,
+  `GetDeviceByPlace`; новые `GetDeviceByID`, `GetDeviceByIDForUpdate`,
+  `ListDevices`, `UpdateDevice`, `DeleteDevice`, `scanDevice` для чтения строки
+  в модель. Все данные запросов передаются параметрами SQL.
+- `internal/di/container.go` подключает `DeviceUseCase` к существующему
+  `ZoneRepository` и общему пулу. `cmd/server/main.go` регистрирует маршруты.
+- `cmd/server/docs/openapi.json`, `docs/index.html`, `docs_handlers_test.go`,
+  `docs_browser_test.go` описывают и проверяют общий Swagger UI.
+
+Путь запроса: HTTP → `device_handlers.go` (формат и параметры) →
+`device_usecase.go` (правила и транзакция) → `zone_repository.go` (SQL) →
+PostgreSQL → `model.Device` → публичный DTO → JSON и HTTP-статус.
+
+Демонстрация через `http://localhost:8080/swagger/`:
+
+1. В **Zones** создайте зону, затем в **Places** два места этой зоны.
+   Используйте фактически возвращённые ID.
+2. В **Devices → createDevice → Try it out** создайте компьютер на первом
+   месте; ожидаются `201`, `Location` и статус `working`.
+3. Повторите создание на том же месте: `409`. Проверьте **getDevice** и
+   **listDevices** с фильтрами и пагинацией.
+4. Через **updateDevice** измените GPU/RAM, затем очистите необязательные
+   поля через NULL. Остальные поля и статус должны сохраниться.
+5. Переместите компьютер на второе пустое место через `{"place_id":...}`.
+   Переведите в `maintenance` и обратно в `working`.
+6. Через **deleteDevice** удалите компьютер без текущих игровых операций:
+   `204`. Оба места сохраняются. На месте с активной сессией или действующей
+   бронью отключение, перемещение и удаление вернут `409`.
+
+Пример PowerShell с получением ID из ответов:
+
+```powershell
+$base = 'http://localhost:8080'
+$suffix = [guid]::NewGuid().ToString('N')
+$zoneBody = @{ name = "A04 demo $suffix" } | ConvertTo-Json
+$zone = Invoke-RestMethod -Method Post -Uri "$base/api/zones" `
+    -ContentType 'application/json' -Body $zoneBody
+$places = @(1, 2 | ForEach-Object {
+    $body = @{ zone_id = $zone.zone_id; place_number = $_ } | ConvertTo-Json
+    Invoke-RestMethod -Method Post -Uri "$base/api/places" `
+        -ContentType 'application/json' -Body $body
+})
+$body = @{
+    place_id = $places[0].place_id; inventory_code = "PC-$suffix"
+    cpu = 'Intel Core i7'; gpu = 'NVIDIA RTX 4070'; ram_gb = 32
+    storage_gb = 1000; operating_system = 'Windows 11'
+} | ConvertTo-Json
+$device = Invoke-RestMethod -Method Post -Uri "$base/api/devices" `
+    -ContentType 'application/json' -Body $body
+$deviceId = $device.device_id
+Invoke-RestMethod -Uri "$base/api/devices/$deviceId"
+Invoke-RestMethod -Uri "$base/api/devices?status=working&limit=10&offset=0"
+Invoke-RestMethod -Method Patch -Uri "$base/api/devices/$deviceId" `
+    -ContentType 'application/json' -Body '{"gpu":"NVIDIA RTX 4080","ram_gb":64}'
+Invoke-RestMethod -Method Patch -Uri "$base/api/devices/$deviceId" `
+    -ContentType 'application/json' -Body '{"inventory_code":null,"storage_gb":null,"operating_system":null}'
+$move = @{ place_id = $places[1].place_id } | ConvertTo-Json
+Invoke-RestMethod -Method Patch -Uri "$base/api/devices/$deviceId" `
+    -ContentType 'application/json' -Body $move
+Invoke-RestMethod -Method Delete -Uri "$base/api/devices/$deviceId"
+```
+
+Тесты: `internal/service/device_usecase_test.go`,
+`internal/service/device_integration_test.go`, `cmd/server/device_handlers_test.go`,
+`cmd/server/device_api_integration_test.go`. Интеграционные тесты используют
+случайно названные отдельные базы из существующей инфраструктуры проекта,
+не загружая схему в базу из `TEST_POSTGRES_URL`.
+
+```powershell
+go test ./...
+go vet ./...
+go build -o bin/pcclub.exe ./cmd/server
+$env:TEST_POSTGRES_URL = 'postgres://test_admin:password@localhost:5432/postgres?sslmode=disable'
+go test -tags integration ./... -count=1
+go vet -tags integration ./...
+```
+
+Нужна отдельная тестовая PostgreSQL, роль с `CREATEDB` и возможностью установить
+`btree_gist`. Без `TEST_POSTGRES_URL` интеграционные проверки пропускаются.
+Спецификация A04 прошла внешний валидатор OpenAPI 3.0.3. Семь тестов
+Swagger/OpenAPI прошли, включая headless-проверку Microsoft Edge: отображены
+все 37 операций, группа Devices и кнопка Try it out. Проверка браузера
+не отправляет CRUD-запросы. Предыдущие API и схемы спецификации сохранены.
+При проверке A04 прошли `go test ./... -count=1`, `go vet ./...`,
+`go vet -tags integration ./...`, сборка `go build -o bin/pcclub.exe ./cmd/server`
+и полный `go test -tags integration ./... -count=1` на отдельной PostgreSQL 18.6.
+Проверены конкурентные создание и частичные обновления, встречные перемещения,
+обе очередности обслуживания/перемещения/удаления относительно старта сессии,
+конкурентное бронирование и устаревшее чтение места установки. Тесты используют
+настоящие блокировки и подтверждают ожидание через `pg_stat_activity`.
+HTTP-сценарий отдельно подтверждает сохранность завершённой сессии, платежа
+и компьютерных мест после удаления оборудования.
+Авторизация использует общие текущие правила проекта. API бронирований и
+поиск свободных компьютеров по времени остаются отдельными заданиями.
+
+## A05: CRUD тарифов и скидок
+
+Тариф задаёт цену и длительность сессии для одной зоны. Скидка задаёт правило
+`percent` или `fixed` для зоны либо всего клуба (`zone_id = NULL`). Используются
+существующие таблицы `tariffs`, `discounts`, модели и `TariffRepository`.
+
+| Метод | Маршрут | Результат |
+|---|---|---|
+| `POST` | `/api/tariffs` | Создание, `201`, объект тарифа и `Location` |
+| `GET` | `/api/tariffs` | Список, `200`, `tariff_id ASC` |
+| `GET` | `/api/tariffs/{id}` | Тариф, `200` |
+| `PATCH` | `/api/tariffs/{id}` | Частичное изменение, `200` |
+| `DELETE` | `/api/tariffs/{id}` | Удаление неиспользованного тарифа, `204` |
+| `POST` | `/api/discounts` | Создание, `201`, объект скидки и `Location` |
+| `GET` | `/api/discounts` | Список, `200`, `discount_id ASC` |
+| `GET` | `/api/discounts/{id}` | Скидка, `200` |
+| `PATCH` | `/api/discounts/{id}` | Частичное изменение, `200` |
+| `DELETE` | `/api/discounts/{id}` | Удаление неиспользованной скидки, `204` |
+
+POST тарифа требует `zone_id`, `name`, `duration_minutes`, `price`.
+Зона должна существовать; название после обрезки пробелов содержит 1–80
+символов Unicode, длительность — целое от 1 до 2147483647 минут, цена строго
+положительна и не больше 9999999999.99. Комбинация зоны, названия и длительности
+уникальна. `is_active` по умолчанию `true`.
+
+```json
+{"zone_id":1,"name":"Стандарт 1 час","duration_minutes":60,"price":150.00,"is_active":true}
+```
+
+Пример ответа (ID и даты условные):
+
+```json
+{
+  "tariff_id": 3,
+  "zone_id": 1,
+  "name": "Стандарт 1 час",
+  "duration_minutes": 60,
+  "price": 150,
+  "is_active": true,
+  "created_at": "2026-11-16T12:00:00Z",
+  "updated_at": "2026-11-16T12:00:00Z"
+}
+```
+
+POST скидки требует `name`, `code`, `discount_type`, `value`, `valid_from`.
+Название после обрезки пробелов содержит 1–100 символов, код — 1–40.
+Регистр кода сохраняется, уникальность проверяет индекс `UPPER(code)`.
+Тип — `percent` либо `fixed`; значение строго больше нуля. Для `percent`
+максимум 100, для `fixed` — 9999999999.99: фактическая скидка ограничивается
+ценой при применении. Отсутствующий `is_active` означает `true`.
+
+```json
+{
+  "zone_id": null,
+  "name": "Общая скидка 20%",
+  "code": "CLUB20",
+  "discount_type": "percent",
+  "value": 20,
+  "max_discount_amount": 200,
+  "min_duration_minutes": 60,
+  "valid_from": "2026-11-01T00:00:00Z",
+  "valid_to": "2027-01-01T00:00:00Z",
+  "is_active": true
+}
+```
+
+`zone_id: null` или отсутствие зоны при создании означает глобальную скидку.
+Ненулевая зона должна существовать. `max_discount_amount` — NULL либо сумма
+от 0 до 9999999999.99, `min_duration_minutes` — NULL либо целое от 1
+до 2147483647. Даты передаются в RFC3339 с часовым поясом и приводятся к UTC
+с микросекундной точностью PostgreSQL. Ненулевой `valid_to` должен быть позже
+`valid_from` после такого приведения. Будущие и истёкшие скидки можно хранить;
+применимость проверяется при старте сессии.
+
+Денежные поля передаются JSON-числами в обычной десятичной записи максимум
+с двумя знаками после точки. Строки, экспоненциальная запись, NaN/Infinity,
+отрицательные значения и лишние дробные разряды отклоняются. Ноль разрешён
+только для `max_discount_amount`. Например, `150.001` и
+`1.00000000000000001` не округляются до допустимого значения.
+`money.ParseCents` проверяет исходную запись как целое число копеек до
+перехода к существующей модели `float64`. Запись в PostgreSQL NUMERIC
+использует прежние `money.Format` и `FormatOrNull`.
+
+Оба списка поддерживают `limit` (по умолчанию 50, диапазон 1–100), `offset`
+(по умолчанию 0, неотрицательный), `zone_id`, `is_active`. Для скидок есть
+также `discount_type`. Значение `is_active` — ровно `true` либо `false`;
+без фильтра доступны активные и неактивные записи. Каждый фильтр задаётся
+один раз. Пустые страницы возвращаются как `[]`.
+
+- `/api/tariffs?zone_id=1&is_active=true` выбирает тарифы только этой зоны.
+- `/api/discounts?zone_id=1&discount_type=percent` включает скидки этой зоны
+  **и глобальные** с `zone_id = NULL`. Без фильтра зоны доступны все области.
+  Положительный отсутствующий ID не считается ошибкой фильтра; глобальные
+  скидки при таком фильтре также остаются в выдаче.
+
+PATCH сохраняет отсутствующие поля и проверяет результат целиком. У тарифа
+все пять полей NOT NULL. У скидки NULL разрешён только для `zone_id`,
+`max_discount_amount`, `min_duration_minutes`, `valid_to`; явный NULL очищает
+значение, отсутствие поля сохраняет его. Например:
+
+```json
+{"zone_id":null,"max_discount_amount":null,"min_duration_minutes":null,"valid_to":null}
+```
+
+Пустой PATCH, неизвестные поля, запрещённые NULL, неверные JSON-типы,
+несколько JSON-значений и тело больше 1 МиБ дают `400`. Изменение только
+`valid_from` проверяется вместе с сохранённым `valid_to`.
+
+Существующий расчёт сессии сохраняется: цена тарифа → проверка активности,
+зоны, дат и минимальной длительности скидки → процентная или фиксированная
+скидка → ограничение `max_discount_amount` и исходной ценой → итог в копейках.
+Для цены 300 и скидки 20% сохраняются `base_price=300`, `discount_amount=60`,
+`total_price=240`. Скидка не может дать отрицательный итог. При 100% итог
+может стать нулевым; используется прежний способ оплаты `free`.
+
+Редактирование не обновляет `sessions`, `payments` и проводки: сессия хранит
+снимок `base_price`, `discount_amount`, `total_price`. Новые цены и условия
+действуют только на новые сессии. Изменение зоны или длительности тарифа
+с любой историей сессий даёт `409`. Название, цена и `is_active` могут
+меняться. DELETE тарифа/скидки с историей также даёт `409` через FK;
+для сохранения записей используйте `{"is_active":false}`.
+
+Изменения выполняются в транзакции с `FOR UPDATE`. `GetTariffByID` и
+`GetDiscountByCode` при запуске сессии удерживают `FOR SHARE` до конца её
+транзакции: цена не меняется между Go-расчётом и SQL-проверкой. Миграция
+`SQL_Scripts/a05_pricing_locks.sql` добавляет `lock_session_pricing()` и
+`trg_lock_session_pricing` перед проверкой новой сессии, включая прямой SQL.
+Порядок блокировок: тариф → скидка → место. Расчёты существующего триггера
+и платежи не переписываются. Изменение использованного тарифа проверяет
+историю отдельным запросом после получения блокировки.
+
+Новая пустая база устанавливается через `SQL_Scripts/install.sql`,
+существующая обновляется через `SQL_Scripts/upgrade.sql`; оба включают A05.
+Перед обновлением остановите приложение. Пример для своей БД под владельцем
+объектов схемы:
+
+```powershell
+psql -h localhost -p 5432 -U postgres -d pcclub -v ON_ERROR_STOP=1 -f SQL_Scripts/upgrade.sql
+```
+
+| HTTP | Причина |
+|---|---|
+| `400` | ID, JSON, отсутствующее обязательное поле, запрещённый NULL, пустой PATCH, фильтр или пагинация |
+| `404` | Тариф, скидка или целевая зона не найдены |
+| `405` | Метод не поддерживается; допустимые методы перечислены в `Allow` |
+| `409` | Повтор тарифа/промокода, использование сессиями, конфликт связей или транзакций |
+| `422` | Некорректная цена, точность, длительность, название, условия или период действия |
+| `500` | Внутренняя ошибка без раскрытия SQL и параметров подключения |
+
+Файлы и функции:
+
+- `internal/service/tariff_usecase.go`, `discount_usecase.go`:
+  `NewTariffUseCase`, `NewDiscountUseCase`, методы Create/Get/List/Update/Delete,
+  проверки зон, точных сумм, дат и результата частичного изменения.
+- `internal/repository/tariff_repository.go`: прежние методы создания и поиска
+  переиспользуются; добавлены списки с фильтрами, чтение по ID/`FOR UPDATE`,
+  проверка истории тарифа, обновление и удаление.
+- `cmd/server/tariff_handlers.go`, `discount_handlers.go`: десять маршрутов,
+  DTO, разбор JSON/ID/фильтров, nullable PATCH и безопасные HTTP-ошибки.
+- `internal/money`: `ParseCents` проверяет исходную денежную запись;
+  существующие способы записи NUMERIC и расчёт сессии сохраняются.
+- `internal/di/container.go`, `cmd/server/main.go`: оба UseCase подключаются
+  к общему репозиторию/пулу и существующему HTTP-серверу.
+- `SQL_Scripts/a05_pricing_locks.sql`, `install.sql`, `upgrade.sql`:
+  блокировки цен новых сессий без изменения структуры таблиц.
+- `cmd/server/docs/openapi.json`, `docs/index.html`, `docs_handlers_test.go`,
+  `docs_browser_test.go`: спецификация и общий Swagger UI.
+
+Путь запроса: HTTP → Handler (формат и параметры) → Service (правила и
+транзакция) → Repository (параметризованный SQL) → PostgreSQL → модель →
+публичный DTO → JSON и HTTP-статус.
+
+Демонстрация через `http://localhost:8080/swagger/`:
+
+1. В **Zones** создайте зону и используйте возвращённый `zone_id`.
+2. В **Tariffs → createTariff** создайте тариф 60 минут за 150; проверьте
+   получение, список, фильтры и изменение цены через **updateTariff**.
+3. В **Discounts → createDiscount** создайте скидку 20% с началом действия
+   в прошлом; проверьте глобальную область и очистку nullable-полей.
+4. Для проверки применения используйте существующий `POST /api/sessions`
+   с активным клиентом, свободным рабочим местом этой зоны, ID тарифа,
+   длительностью 60 и промокодом. При цене 150 и 20% итог — 120.
+   A05 сохраняет прежний контракт запуска и не добавляет новый API сессий.
+5. Измените цену/скидку: следующая новая сессия использует новые условия,
+   старые суммы сохраняются. Для повтора нужен клиент без активной сессии
+   и свободное подходящее место. 100% скидка приводит к оплате `free`.
+6. Удаление использованных записей или смена зоны/длительности использованного
+   тарифа даёт `409`. Отключите через `is_active:false`; неиспользованные
+   записи удаляются с `204`.
+
+Пример PowerShell с ID из ответов:
+
+```powershell
+$base = 'http://localhost:8080'
+$suffix = [guid]::NewGuid().ToString('N')
+$zoneBody = @{ name = "A05 demo $suffix" } | ConvertTo-Json
+$zone = Invoke-RestMethod -Method Post -Uri "$base/api/zones" -ContentType 'application/json' -Body $zoneBody
+$tariffBody = @{
+    zone_id = $zone.zone_id; name = 'Standard hour'; duration_minutes = 60; price = 150.00
+} | ConvertTo-Json
+$tariff = Invoke-RestMethod -Method Post -Uri "$base/api/tariffs" -ContentType 'application/json' -Body $tariffBody
+$discountBody = @{
+    zone_id = $null; name = 'Club 20 percent'; code = "DEMO$suffix"
+    discount_type = 'percent'; value = 20
+    valid_from = [datetime]::UtcNow.AddMinutes(-5).ToString('o')
+} | ConvertTo-Json
+$discount = Invoke-RestMethod -Method Post -Uri "$base/api/discounts" -ContentType 'application/json' -Body $discountBody
+Invoke-RestMethod -Uri "$base/api/tariffs?zone_id=$($zone.zone_id)&is_active=true"
+Invoke-RestMethod -Uri "$base/api/discounts?zone_id=$($zone.zone_id)&discount_type=percent"
+Invoke-RestMethod -Method Patch -Uri "$base/api/discounts/$($discount.discount_id)" `
+    -ContentType 'application/json' -Body '{"max_discount_amount":null,"valid_to":null}'
+```
+
+Тесты: `internal/service/tariff_usecase_test.go`, `discount_usecase_test.go`,
+`pricing_integration_test.go`, тесты денежного парсера, HTTP-тесты обоих
+обработчиков и `cmd/server/pricing_api_integration_test.go`.
+Интеграционные тесты создают случайно названные отдельные БД;
+схема не загружается в базу из `TEST_POSTGRES_URL`.
+
+```powershell
+go test ./...
+go vet ./...
+go build -o bin/pcclub.exe ./cmd/server
+$env:TEST_POSTGRES_URL = 'postgres://test_admin:password@localhost:5432/postgres?sslmode=disable'
+go test -tags integration ./... -count=1
+go vet -tags integration ./...
+```
+
+Для PostgreSQL-тестов нужна отдельная тестовая PostgreSQL, роль с `CREATEDB`
+и возможностью установить `btree_gist`. Без `TEST_POSTGRES_URL` эти проверки
+пропускаются. Авторизация и прочие API сохраняют текущие правила проекта;
+новых способов оплаты и нового API сессий A05 не добавляет.
 
 ## B02: CRUD пользователей и просмотр баланса
 
@@ -1388,7 +2162,9 @@ CRUD пользователей, баланс, пополнения, прово�
 идемпотентность, ошибки и HTTP-статусы. Для `PATCH` описаны частичные изменения;
 баланс и складской остаток через обычное редактирование не меняются.
 SQL-отчёты и процедуры используются как SQL-объекты и не выдаются за новые
-HTTP-маршруты. Маршруты разработчика A в эту спецификацию не добавляются.
+HTTP-маршруты. После выполнения A02 в общую спецификацию дополнительно
+включены пять операций зон: всего 27 операций в 15 URL-путях. Остальные
+маршруты разработчика A в эту спецификацию не добавляются.
 
 Вкладка операции → **Try it out** → **Execute** отправляет настоящий запрос
 к этому же серверу. Сначала создайте демонстрационного пользователя и товары,
@@ -1459,7 +2235,8 @@ Remove-Item Env:B12_BROWSER_EXECUTABLE
 ```
 
 Путь замените на установленный браузер. Проверка запускает headless-браузер
-с отдельным временным профилем и проверяет 22 операции и кнопку Try it out.
+с отдельным временным профилем и проверяет все операции из текущей спецификации
+(27 после A02), наличие маршрутов зон и кнопку Try it out.
 Без `B12_BROWSER_EXECUTABLE` только этот дополнительный тест пропускается.
 
 Финальный прогон 16 ноября 2026 года: `go test ./... -count=1`,
@@ -1530,7 +2307,8 @@ psql -h localhost -U postgres -v ON_ERROR_STOP=1 -d pcclub_test -f SQL_Scripts/e
 не оплачивается по правилам текущей схемы; возвраты выполняются имеющимися
 SQL-действиями, отдельный HTTP API возврата не добавлен. Это не мешает
 демонстрации обычной оплаты наличными, картой и с баланса. Код маршрутов
-и бизнес-процессов разработчика A не расширялся.
+и бизнес-процессов разработчика A в рамках B12 не расширялся. Отдельная
+реализация A02 описана выше.
 
 ## Примеры запросов
 

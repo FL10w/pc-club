@@ -72,6 +72,11 @@ func main() {
 func newServerMux(container *di.Container) *http.ServeMux {
 	mux := http.NewServeMux()
 	registerUserRoutes(mux, container)
+	registerZoneRoutes(mux, container)
+	registerPlaceRoutes(mux, container)
+	registerDeviceRoutes(mux, container)
+	registerTariffRoutes(mux, container)
+	registerDiscountRoutes(mux, container)
 	registerProductRoutes(mux, container)
 	registerOrderRoutes(mux, container)
 	registerAuditRoutes(mux, container)
