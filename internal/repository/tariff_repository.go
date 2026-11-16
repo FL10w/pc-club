@@ -31,15 +31,15 @@ type TariffRepository interface {
 
 type TariffFilter struct {
 	Limit, Offset int
-	ZoneID *int64
-	IsActive *bool
+	ZoneID        *int64
+	IsActive      *bool
 }
 
 type DiscountFilter struct {
 	Limit, Offset int
-	ZoneID *int64
-	IsActive *bool
-	DiscountType *string
+	ZoneID        *int64
+	IsActive      *bool
+	DiscountType  *string
 }
 
 const (
@@ -154,12 +154,16 @@ func (r *pgTariffRepository) GetTariffByIDForUpdate(ctx context.Context, db data
 
 func (r *pgTariffRepository) ListTariffs(ctx context.Context, db database.DB, filter TariffFilter) ([]*model.Tariff, error) {
 	rows, err := db.Query(ctx, tariffsList, filter.ZoneID, filter.IsActive, filter.Limit, filter.Offset)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
 	tariffs := make([]*model.Tariff, 0)
 	for rows.Next() {
 		tariff, err := scanTariff(rows)
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		tariffs = append(tariffs, tariff)
 	}
 	return tariffs, rows.Err()
@@ -173,15 +177,21 @@ func (r *pgTariffRepository) TariffHasSessions(ctx context.Context, db database.
 
 func (r *pgTariffRepository) UpdateTariff(ctx context.Context, db database.DB, t *model.Tariff) error {
 	updated, err := scanTariff(db.QueryRow(ctx, tariffsUpdate, t.TariffID, t.ZoneID, t.Name, t.DurationMinutes, money.Format(t.Price), t.IsActive))
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	*t = *updated
 	return nil
 }
 
 func (r *pgTariffRepository) DeleteTariff(ctx context.Context, db database.DB, id int64) error {
 	result, err := db.Exec(ctx, "DELETE FROM tariffs WHERE tariff_id=$1", id)
-	if err != nil { return err }
-	if result.RowsAffected() == 0 { return pgx.ErrNoRows }
+	if err != nil {
+		return err
+	}
+	if result.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
 	return nil
 }
 
@@ -195,12 +205,16 @@ func (r *pgTariffRepository) GetDiscountByIDForUpdate(ctx context.Context, db da
 
 func (r *pgTariffRepository) ListDiscounts(ctx context.Context, db database.DB, filter DiscountFilter) ([]*model.Discount, error) {
 	rows, err := db.Query(ctx, discountsList, filter.ZoneID, filter.IsActive, filter.DiscountType, filter.Limit, filter.Offset)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
 	discounts := make([]*model.Discount, 0)
 	for rows.Next() {
 		discount, err := scanDiscount(rows)
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		discounts = append(discounts, discount)
 	}
 	return discounts, rows.Err()
@@ -209,14 +223,20 @@ func (r *pgTariffRepository) ListDiscounts(ctx context.Context, db database.DB, 
 func (r *pgTariffRepository) UpdateDiscount(ctx context.Context, db database.DB, d *model.Discount) error {
 	updated, err := scanDiscount(db.QueryRow(ctx, discountsUpdate, d.DiscountID, d.ZoneID, d.Name, d.Code,
 		d.DiscountType, money.Format(d.Value), money.FormatOrNull(d.MaxDiscountAmount), d.MinDurationMinutes, d.ValidFrom, d.ValidTo, d.IsActive))
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	*d = *updated
 	return nil
 }
 
 func (r *pgTariffRepository) DeleteDiscount(ctx context.Context, db database.DB, id int64) error {
 	result, err := db.Exec(ctx, "DELETE FROM discounts WHERE discount_id=$1", id)
-	if err != nil { return err }
-	if result.RowsAffected() == 0 { return pgx.ErrNoRows }
+	if err != nil {
+		return err
+	}
+	if result.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
 	return nil
 }

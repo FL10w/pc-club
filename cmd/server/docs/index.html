@@ -3,14 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>pc-club — API зон, оборудования, тарифов, пользователей и финансов</title>
+  <title>pc-club — игровые сессии, бронирования, оборудование и финансы</title>
   <link rel="stylesheet" href="./swagger-ui/swagger-ui.css">
 </head>
 <body>
   <header>
-    <h1>pc-club: зоны, места, оборудование, тарифы, скидки, пользователи и финансы</h1>
-    <p>OpenAPI 3.0 · A02–A05 и B01–B12 · <a href="./openapi.json">Скачать спецификацию</a></p>
+    <h1>pc-club: игровые сессии, бронирования, оборудование, тарифы и финансы</h1>
+    <p>OpenAPI 3.0 · A02–A08 и B01–B12 · <a href="./openapi.json">Скачать спецификацию</a></p>
     <p>Try it out отправляет реальные запросы к этому серверу. Для демонстрации используйте тестовую базу.</p>
+    <p>Поиск доступности показывает состояние на момент запроса и не бронирует место.</p>
+    <p>API сессий и бронирований пока не имеет авторизации: используйте доверенную демонстрационную среду.</p>
     <p>Для /api/audit нужен отдельный AUDIT_READ_TOKEN: нажмите Authorize и вставьте значение без префикса Bearer.</p>
   </header>
   <div id="swagger-ui"></div>

@@ -81,7 +81,7 @@ func TestOpenAPICoversAllRegisteredCRUDAndFinancialRoutesAndResolvesReferences(t
 	}
 	paths := doc["paths"].(map[string]any)
 	registered := make(map[string]bool)
-	for _, filename := range []string{"user_handlers.go", "product_handlers.go", "order_handlers.go", "audit_handlers.go", "zone_handlers.go", "place_handlers.go", "device_handlers.go", "tariff_handlers.go", "discount_handlers.go"} {
+	for _, filename := range []string{"user_handlers.go", "product_handlers.go", "order_handlers.go", "audit_handlers.go", "zone_handlers.go", "place_handlers.go", "device_handlers.go", "tariff_handlers.go", "discount_handlers.go", "availability_handlers.go", "reservation_handlers.go", "session_handlers.go"} {
 		file, err := parser.ParseFile(token.NewFileSet(), filename, nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -196,6 +196,10 @@ func TestOpenAPIResponseFieldsMatchPublicDTOsAndMoneyRules(t *testing.T) {
 		{"OrderItem", orderItemResponse{}}, {"AuditEntry", auditResponse{}},
 		{"Zone", zoneResponse{}}, {"Place", placeResponse{}}, {"Device", deviceResponse{}},
 		{"Tariff", tariffResponse{}}, {"Discount", discountResponse{}},
+		{"AvailabilityResponse", availabilityResponse{}},
+		{"AvailablePlace", availablePlaceResponse{}},
+		{"Reservation", reservationResponse{}},
+		{"Session", sessionResponse{}},
 	} {
 		properties := schemas[tc.schema].(map[string]any)["properties"].(map[string]any)
 		data, err := json.Marshal(tc.value)
@@ -215,7 +219,7 @@ func TestOpenAPIResponseFieldsMatchPublicDTOsAndMoneyRules(t *testing.T) {
 			}
 		}
 	}
-	for _, schema := range []string{"CreateUser", "UpdateUser", "TopUpRequest", "CreateProduct", "UpdateProduct", "RestockRequest", "CreateOrder", "UpdateOrder", "PayOrderRequest", "CreateZone", "UpdateZone", "CreatePlace", "UpdatePlace", "CreateDevice", "UpdateDevice", "CreateTariff", "UpdateTariff", "CreateDiscount", "UpdateDiscount"} {
+	for _, schema := range []string{"CreateUser", "UpdateUser", "TopUpRequest", "CreateProduct", "UpdateProduct", "RestockRequest", "CreateOrder", "UpdateOrder", "PayOrderRequest", "CreateZone", "UpdateZone", "CreatePlace", "UpdatePlace", "CreateDevice", "UpdateDevice", "CreateTariff", "UpdateTariff", "CreateDiscount", "UpdateDiscount", "CreateReservation", "UpdateReservation", "ReservationAction", "StartSession", "CompleteSessionRequest"} {
 		if schemas[schema].(map[string]any)["additionalProperties"] != false {
 			t.Fatalf("request schema %s accepts unknown properties", schema)
 		}
@@ -236,6 +240,49 @@ func TestOpenAPIResponseFieldsMatchPublicDTOsAndMoneyRules(t *testing.T) {
 	password := schemas["CreateUser"].(map[string]any)["properties"].(map[string]any)["password"].(map[string]any)
 	if password["writeOnly"] != true {
 		t.Fatal("password must be writeOnly")
+	}
+}
+
+func TestOpenAPIAvailabilityDocumentsFutureIntervalAndReadOnlySnapshot(t *testing.T) {
+	doc := docsTestDocument(t)
+	components := doc["components"].(map[string]any)
+	parameters := components["parameters"].(map[string]any)
+	for _, name := range []string{"AvailabilityStartsAt", "AvailabilityEndsAt"} {
+		parameter := parameters[name].(map[string]any)
+		if parameter["required"] != true || parameter["schema"].(map[string]any)["format"] != "date-time" {
+			t.Fatalf("availability timestamp %s must be required RFC3339", name)
+		}
+	}
+	op := doc["paths"].(map[string]any)["/api/places/available"].(map[string]any)["get"].(map[string]any)
+	if !reflect.DeepEqual(op["parameters"], []any{
+		map[string]any{"$ref": "#/components/parameters/AvailabilityStartsAt"},
+		map[string]any{"$ref": "#/components/parameters/AvailabilityEndsAt"},
+		map[string]any{"$ref": "#/components/parameters/AvailabilityZoneFilter"},
+		map[string]any{"$ref": "#/components/parameters/Limit"},
+		map[string]any{"$ref": "#/components/parameters/Offset"},
+	}) {
+		t.Fatal("availability must document required times, zone and pagination")
+	}
+	description := op["description"].(string)
+	for _, text := range []string{"Read-only", "not", "half-open", "upper time bound", "unknown query", "30 days"} {
+		if !strings.Contains(description, text) {
+			t.Fatalf("availability contract misses %q", text)
+		}
+	}
+	responses := op["responses"].(map[string]any)
+	for _, status := range []string{"200", "400", "404", "405", "500"} {
+		if responses[status] == nil {
+			t.Fatalf("missing availability HTTP %s", status)
+		}
+	}
+	schemas := components["schemas"].(map[string]any)
+	response := schemas["AvailabilityResponse"].(map[string]any)["properties"].(map[string]any)
+	if response["places"].(map[string]any)["type"] != "array" || response["places"].(map[string]any)["nullable"] == true {
+		t.Fatal("availability places must be a JSON array, including an empty result")
+	}
+	fields := schemas["AvailablePlace"].(map[string]any)["properties"].(map[string]any)
+	if len(fields) != 8 || fields["zone_name"] == nil || fields["device_id"] == nil || fields["ram_gb"] == nil {
+		t.Fatal("availability item must include place, zone and working computer fields")
 	}
 }
 
@@ -440,5 +487,110 @@ func TestOpenAPIPlacesDescribeStatusesFiltersAndPartialUpdates(t *testing.T) {
 	removed := item["delete"].(map[string]any)["responses"].(map[string]any)["204"].(map[string]any)
 	if removed["content"] != nil {
 		t.Fatal("successful place deletion must have no response body")
+	}
+}
+
+func TestOpenAPIReservationsDescribeLifecycleNullsAndPublicAccess(t *testing.T) {
+	doc := docsTestDocument(t)
+	components := doc["components"].(map[string]any)
+	schemas := components["schemas"].(map[string]any)
+	create := schemas["CreateReservation"].(map[string]any)
+	patch := schemas["UpdateReservation"].(map[string]any)
+	if !reflect.DeepEqual(create["required"], []any{"user_id", "place_id", "starts_at", "ends_at"}) || patch["minProperties"] != float64(1) {
+		t.Fatal("reservations require owner/place/interval and a nonempty PATCH")
+	}
+	if create["properties"].(map[string]any)["status"] != nil {
+		t.Fatal("reservation creation must not accept arbitrary initial status")
+	}
+	for _, schema := range []map[string]any{create, patch} {
+		for field, value := range schema["properties"].(map[string]any) {
+			nullable := value.(map[string]any)["nullable"] == true
+			if nullable != (field == "note") {
+				t.Fatalf("only reservation note may be null, field=%s", field)
+			}
+		}
+	}
+	if !reflect.DeepEqual(patch["properties"].(map[string]any)["status"].(map[string]any)["enum"], []any{"completed", "no_show"}) || patch["oneOf"] == nil {
+		t.Fatal("reservation PATCH must document separate terminal outcome requests")
+	}
+	if !reflect.DeepEqual(schemas["ReservationStatus"].(map[string]any)["enum"], []any{"pending", "confirmed", "cancelled", "completed", "no_show"}) {
+		t.Fatal("all reservation statuses must be documented")
+	}
+	paths := doc["paths"].(map[string]any)
+	item := paths["/api/reservations/{id}"].(map[string]any)
+	if item["delete"] != nil {
+		t.Fatal("reservation cancellation must preserve the record, not expose DELETE")
+	}
+	list := paths["/api/reservations"].(map[string]any)["get"].(map[string]any)
+	if !reflect.DeepEqual(list["parameters"], []any{
+		map[string]any{"$ref": "#/components/parameters/Limit"},
+		map[string]any{"$ref": "#/components/parameters/Offset"},
+		map[string]any{"$ref": "#/components/parameters/ReservationUserFilter"},
+		map[string]any{"$ref": "#/components/parameters/ReservationPlaceFilter"},
+		map[string]any{"$ref": "#/components/parameters/ReservationStatusFilter"},
+	}) {
+		t.Fatal("reservation list must document all filters and pagination")
+	}
+	for _, action := range []string{"confirm", "cancel"} {
+		op := paths["/api/reservations/{id}/"+action].(map[string]any)["post"].(map[string]any)
+		if len(op["security"].([]any)) != 0 || op["responses"].(map[string]any)["409"] == nil || op["requestBody"].(map[string]any)["required"] != false {
+			t.Fatalf("reservation %s contract must preserve conflicts and allow an empty action body", action)
+		}
+	}
+	created := paths["/api/reservations"].(map[string]any)["post"].(map[string]any)["responses"].(map[string]any)["201"].(map[string]any)
+	if created["headers"].(map[string]any)["Location"] == nil {
+		t.Fatal("created reservation must document its Location")
+	}
+}
+
+func TestOpenAPISessionsDescribeAtomicLifecycleAndPriceSnapshots(t *testing.T) {
+	doc := docsTestDocument(t)
+	components := doc["components"].(map[string]any)
+	schemas := components["schemas"].(map[string]any)
+	start := schemas["StartSession"].(map[string]any)
+	if !reflect.DeepEqual(start["required"], []any{"user_id", "place_id", "tariff_id", "duration_minutes", "payment_method"}) {
+		t.Fatal("session startup must retain the existing mandatory fields")
+	}
+	properties := start["properties"].(map[string]any)
+	if properties["reservation_id"] == nil || properties["reservation_id"].(map[string]any)["nullable"] == true ||
+		!reflect.DeepEqual(properties["payment_method"].(map[string]any)["enum"], []any{"cash", "card", "balance"}) {
+		t.Fatal("session reservation must be optional positive ID; free is selected by the server")
+	}
+	responseFields := schemas["Session"].(map[string]any)["properties"].(map[string]any)
+	for field, raw := range responseFields {
+		wantNullable := field == "reservation_id" || field == "discount_id" || field == "ended_at" || field == "updated_at"
+		if (raw.(map[string]any)["nullable"] == true) != wantNullable {
+			t.Fatalf("incorrect session response nullability: %s", field)
+		}
+	}
+	paths := doc["paths"].(map[string]any)
+	collection := paths["/api/sessions"].(map[string]any)
+	post := collection["post"].(map[string]any)
+	if post["responses"].(map[string]any)["200"] == nil || post["responses"].(map[string]any)["201"] != nil {
+		t.Fatal("session start must preserve the existing 200 response")
+	}
+	if !reflect.DeepEqual(collection["get"].(map[string]any)["parameters"], []any{
+		map[string]any{"$ref": "#/components/parameters/Limit"},
+		map[string]any{"$ref": "#/components/parameters/Offset"},
+		map[string]any{"$ref": "#/components/parameters/SessionUserFilter"},
+		map[string]any{"$ref": "#/components/parameters/SessionPlaceFilter"},
+		map[string]any{"$ref": "#/components/parameters/SessionTariffFilter"},
+		map[string]any{"$ref": "#/components/parameters/SessionReservationFilter"},
+		map[string]any{"$ref": "#/components/parameters/SessionStatusFilter"},
+	}) {
+		t.Fatal("session listing must document all filters and pagination")
+	}
+	complete := paths["/api/sessions/{id}/complete"].(map[string]any)["post"].(map[string]any)
+	if complete["requestBody"].(map[string]any)["required"] != false || complete["responses"].(map[string]any)["409"] == nil ||
+		len(complete["security"].([]any)) != 0 {
+		t.Fatal("completion must allow an empty body, document conflicts and avoid fictitious authorization")
+	}
+	for _, phrase := range []string{"already completed", "No price recalculation", "linked reservation", "audit failure"} {
+		if !strings.Contains(complete["description"].(string), phrase) {
+			t.Fatalf("completion contract misses %q", phrase)
+		}
+	}
+	if paths["/api/sessions/{id}"].(map[string]any)["delete"] != nil {
+		t.Fatal("session history must not expose deletion")
 	}
 }

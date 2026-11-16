@@ -84,6 +84,20 @@ func (r sessionUnitZoneRepo) GetPlaceByID(_ context.Context, db database.DB, _ i
 	return &place, nil
 }
 
+func (r sessionUnitZoneRepo) GetPlaceByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.Place, error) {
+	return r.GetPlaceByID(ctx, db, id)
+}
+
+func (r sessionUnitZoneRepo) GetZoneByID(_ context.Context, db database.DB, _ int64) (*model.Zone, error) {
+	r.h.record(db, "zone")
+	return &model.Zone{ZoneID: r.h.place.ZoneID, IsActive: true}, nil
+}
+
+func (r sessionUnitZoneRepo) GetDeviceByPlace(_ context.Context, db database.DB, _ int64) (*model.Device, error) {
+	r.h.record(db, "device")
+	return &model.Device{PlaceID: r.h.place.PlaceID, Status: "working"}, nil
+}
+
 type sessionUnitTariffRepo struct {
 	repository.TariffRepository
 	h *sessionUnitHarness

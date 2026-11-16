@@ -7,8 +7,8 @@ import (
 
 func TestParseCentsPreservesExactValuesAndModelRoundTrip(t *testing.T) {
 	for _, tc := range []struct {
-		input string
-		cents int64
+		input  string
+		cents  int64
 		stored string
 	}{
 		{"0", 0, "0.00"}, {"0.29", 29, "0.29"}, {"1.5", 150, "1.50"},

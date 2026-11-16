@@ -11,6 +11,9 @@ pc-club/
 │   ├── device_handlers.go   # A04: CRUD оборудования и безопасное перемещение
 │   ├── tariff_handlers.go   # A05: CRUD тарифов и фильтры
 │   ├── discount_handlers.go # A05: CRUD скидок и nullable PATCH
+│   ├── availability_handlers.go # A06: поиск мест на временной интервал
+│   ├── reservation_handlers.go # A07: создание, просмотр и состояния бронирований
+│   ├── session_handlers.go   # A08: запуск, просмотр и завершение игровых сессий
 │   ├── user_handlers.go     # HTTP-маршруты CRUD пользователей, баланса и истории
 │   ├── product_handlers.go  # HTTP-маршруты товаров и пополнения склада
 │   ├── order_handlers.go    # HTTP-маршруты заказов и истории пользователя
@@ -24,11 +27,14 @@ pc-club/
 │   │   └── pool.go           # создание pgxpool + ожидание готовности БД
 │   ├── di/container.go       # DI-контейнер, сборка зависимостей
 │   ├── model/entities.go     # модели БД и составная модель OrderDetails
+│   ├── model/availability.go # A06: составной результат места, зоны и устройства
 │   ├── repository/
 │   │   ├── user_repository.go        # UserRepository
 │   │   ├── audit_repository.go       # AuditRepository (audit_log)
 │   │   ├── zone_repository.go        # ZoneRepository (zones/places/devices)
 │   │   ├── tariff_repository.go      # TariffRepository (tariffs/discounts)
+│   │   ├── availability_repository.go # A06: SQL поиска свободных мест
+│   │   ├── reservation_repository.go # A07: чтение и изменение бронирований
 │   │   ├── session_repository.go     # SessionRepository (sessions/reservations)
 │   │   ├── money_repository.go       # MoneyRepository (payments/balance_transactions/products/orders)
 │   │   └── order_repository.go       # SQL заказов и позиций, реализация MoneyRepository
@@ -38,6 +44,8 @@ pc-club/
 │       ├── device_usecase.go         # A04: оборудование, NULL-поля, состояния и перемещение
 │       ├── tariff_usecase.go         # A05: тарифы и защита истории сессий
 │       ├── discount_usecase.go       # A05: условия скидок, даты и точные суммы
+│       ├── availability_usecase.go   # A06: интервал, зона и доступность
+│       ├── reservation_usecase.go    # A07: транзакции, пересечения и жизненный цикл брони
 │       ├── user_usecase.go           # CRUD пользователей, bcrypt, аудит, чтение баланса
 │       ├── balance_usecase.go        # пополнение баланса, защита от повтора, история операций
 │       ├── product_usecase.go        # CRUD товаров и управление остатками
@@ -56,10 +64,15 @@ pc-club/
 │   ├── b11_financial_audit.sql # финансовый аудит и защита журнала
 │   ├── b12_performance.sql  # обоснованный индекс финансового аудита
 │   ├── a05_pricing_locks.sql # блокировки тарифов/скидок при создании сессий
+│   ├── a06_availability.sql # единые SQL-правила поиска доступных мест
+│   ├── a07_reservations.sql # защита состояний и согласованность бронирований
+│   ├── a08_sessions.sql     # завершение связанной брони вместе с игровой сессией
+│   ├── explain_availability.sql # планы поиска A06 на своей тестовой БД
 │   ├── explain_queries.sql  # EXPLAIN ANALYZE важных SELECT-запросов
 │   └── tests/b10_financial_tests.sql # SQL-проверки с откатом тестовых данных
 ├── docs/
 │   ├── postgresql-performance.md # проверка индексов и измерения до/после
+│   ├── availability-performance.md # A06: реальные планы и измерения поиска
 │   └── explain-analysis.json # фактические планы PostgreSQL и времена
 └── theory/
     └── computer_club_schema.pdf  # ER-модель
@@ -769,6 +782,9 @@ PATCH сохраняет отсутствующие поля и проверяе
 Пустой PATCH, неизвестные поля, запрещённые NULL, неверные JSON-типы,
 несколько JSON-значений и тело больше 1 МиБ дают `400`. Изменение только
 `valid_from` проверяется вместе с сохранённым `valid_to`.
+Даты принимаются в RFC3339 с явным часовым поясом. Некорректные смещения
+вроде `+24:00` или `+02:60`, запятая вместо десятичной точки и неполная
+запись времени отклоняются до вызова сервиса.
 
 Существующий расчёт сессии сохраняется: цена тарифа → проверка активности,
 зоны, дат и минимальной длительности скидки → процентная или фиксированная
@@ -813,15 +829,31 @@ psql -h localhost -p 5432 -U postgres -d pcclub -v ON_ERROR_STOP=1 -f SQL_Script
 
 Файлы и функции:
 
-- `internal/service/tariff_usecase.go`, `discount_usecase.go`:
-  `NewTariffUseCase`, `NewDiscountUseCase`, методы Create/Get/List/Update/Delete,
-  проверки зон, точных сумм, дат и результата частичного изменения.
+- `internal/service/tariff_usecase.go`: `NewTariffUseCase`, `CreateTariff`,
+  `GetTariff`, `ListTariffs`, `UpdateTariff`, `DeleteTariff` выполняют CRUD;
+  `validateTariff` проверяет данные. Общие `pricingValue`, `validPricingMoney`,
+  `validPricingText` проверяют точные суммы и текст; `tariffError` переводит
+  ожидаемые ошибки БД в ошибки сервиса.
+- `internal/service/discount_usecase.go`: `NewDiscountUseCase`, `CreateDiscount`,
+  `GetDiscount`, `ListDiscounts`, `UpdateDiscount`, `DeleteDiscount` выполняют CRUD;
+  `hasDiscountChanges`, `applyDiscountUpdate` обрабатывают частичный ввод,
+  `validateDiscountData`, `validDiscountType`, `validDiscountTime` проверяют
+  полученные условия; `discountError` переводит ошибки БД.
 - `internal/repository/tariff_repository.go`: прежние методы создания и поиска
-  переиспользуются; добавлены списки с фильтрами, чтение по ID/`FOR UPDATE`,
-  проверка истории тарифа, обновление и удаление.
+  переиспользуются. Добавлены `GetTariffByIDForUpdate`, `ListTariffs`,
+  `TariffHasSessions`, `UpdateTariff`, `DeleteTariff`, `GetDiscountByID`,
+  `GetDiscountByIDForUpdate`, `ListDiscounts`, `UpdateDiscount`, `DeleteDiscount`;
+  `scanTariff` и `scanDiscount` считывают строки PostgreSQL в модели.
 - `cmd/server/tariff_handlers.go`, `discount_handlers.go`: десять маршрутов,
-  DTO, разбор JSON/ID/фильтров, nullable PATCH и безопасные HTTP-ошибки.
-- `internal/money`: `ParseCents` проверяет исходную денежную запись;
+  обработчики `create`, `get`, `list`, `update`, `delete` и регистрация
+  `registerTariffRoutes`, `registerDiscountRoutes`. `publicTariff`, `publicDiscount`
+  формируют DTO; `tariffIDFromRequest`, `discountIDFromRequest`,
+  `tariffFilterFromRequest`, `discountFilterFromRequest`, `pricingZoneFilter`,
+  `pricingActiveFilter` разбирают параметры. `pricingJSONNumber` и
+  `nullablePricingNumber` сохраняют исходную денежную запись;
+  `decodeDiscountJSON`, `validDiscountTimestamp` проверяют nullable JSON и даты;
+  `writeTariffServiceError`, `writeDiscountServiceError` формируют HTTP-ошибки.
+- `internal/money/money.go`: `ParseCents` проверяет исходную денежную запись;
   существующие способы записи NUMERIC и расчёт сессии сохраняются.
 - `internal/di/container.go`, `cmd/server/main.go`: оба UseCase подключаются
   к общему репозиторию/пулу и существующему HTTP-серверу.
@@ -875,9 +907,14 @@ Invoke-RestMethod -Method Patch -Uri "$base/api/discounts/$($discount.discount_i
     -ContentType 'application/json' -Body '{"max_discount_amount":null,"valid_to":null}'
 ```
 
-Тесты: `internal/service/tariff_usecase_test.go`, `discount_usecase_test.go`,
-`pricing_integration_test.go`, тесты денежного парсера, HTTP-тесты обоих
-обработчиков и `cmd/server/pricing_api_integration_test.go`.
+Тесты A05: `internal/service/tariff_usecase_test.go`,
+`internal/service/discount_usecase_test.go`, `internal/service/pricing_integration_test.go`,
+`internal/money/money_test.go`, `cmd/server/tariff_handlers_test.go`,
+`cmd/server/discount_handlers_test.go`, `cmd/server/pricing_api_integration_test.go`.
+Общие фикстуры `internal/service/session_integration_test.go` и
+`cmd/server/financial_api_integration_test.go` дополнены установкой миграции A05.
+Проверки документации находятся в `cmd/server/docs_handlers_test.go` и
+`cmd/server/docs_browser_test.go`.
 Интеграционные тесты создают случайно названные отдельные БД;
 схема не загружается в базу из `TEST_POSTGRES_URL`.
 
@@ -894,6 +931,965 @@ go vet -tags integration ./...
 и возможностью установить `btree_gist`. Без `TEST_POSTGRES_URL` эти проверки
 пропускаются. Авторизация и прочие API сохраняют текущие правила проекта;
 новых способов оплаты и нового API сессий A05 не добавляет.
+
+При проверке A05 прошли `go test ./... -count=1`, `go vet ./...`,
+`go vet -tags integration ./...`, сборка `go build -o bin/pcclub.exe ./cmd/server`
+и полный `go test -tags integration ./... -count=1` на отдельной PostgreSQL 18.6.
+Проверены обе очередности редактирования цены/скидки относительно старта
+сессии, блокировка при прямом SQL INSERT, сохранение старых сумм, точность
+до копеек, бесплатные сессии, фильтры, NULL и конкурентные одинаковые промокоды.
+HTTP-сценарий `pricing_api_integration_test.go` проходит через настоящий DI,
+маршруты и БД: изменение 150/20% на 200/100% сохраняет первый платёж 120
+и создаёт новую бесплатную сессию с нулевой суммой и методом `free`.
+
+Настоящим `psql` из другого рабочего каталога проверены `install.sql`,
+`demo_data.sql`, `upgrade.sql` дважды и `reports.sql`. Снимки всех таблиц,
+включая аудит и финансовую историю, сохранились после обоих обновлений.
+Новый триггер A05 и девять существующих финансовых/аудиторских защит включены;
+балансы сверены по проводкам, выручка 490 = 390 сессии + 100 товары,
+без повторного учёта пополнений. Созданные тестовые базы удалены.
+
+Внешний валидатор подтвердил OpenAPI 3.0.3: 23 пути и 47 операций.
+Восемь проверок Swagger/OpenAPI прошли, включая headless Microsoft Edge:
+группы Tariffs и Discounts и кнопка Try it out отображаются. Все прежние
+пути и компоненты спецификации сохранены. Синтаксис трёх PowerShell-примеров
+также проверен.
+
+## A06: поиск свободных компьютерных мест
+
+`GET /api/places/available` возвращает места, доступные на **весь** заданный
+интервал. Активное место означает только исправную физическую позицию,
+а доступное дополнительно находится в активной зоне, имеет рабочий компьютер
+и не конфликтует с игровыми операциями.
+
+Участвуют `zones`, `places`, `devices`, `reservations`, `sessions`.
+Тарифы, стоимость и оплата в A06 не рассчитываются. Поиск выполняет чтение,
+не создаёт бронирование и не удерживает блокировки мест. Состояние может
+измениться сразу после ответа; A07 должен атомарно повторить проверку
+при создании бронирования.
+
+| Параметр | Правило |
+|---|---|
+| `starts_at` | Обязателен, RFC3339 с часовым поясом, не в прошлом |
+| `ends_at` | Обязателен, позже начала; длительность не больше 30 суток |
+| `zone_id` | Необязательный положительный BIGINT существующей зоны |
+| `limit` | По умолчанию 50, диапазон 1–100 |
+| `offset` | По умолчанию 0, неотрицательный |
+
+Каждый query-параметр допускается ровно один раз; неизвестные имена,
+неверное URL-кодирование и некорректные значения дают `400`. Времена
+приводятся к UTC с точностью PostgreSQL до микросекунд. Для UTC-смещения
+`+03:00` кодируйте плюс как `%2B03:00` или используйте `Z`: обычный `+`
+в query декодируется как пробел. Проще формировать URL через URL-encoder.
+
+Пример (даты условные, для выполнения выберите будущее время):
+
+```http
+GET /api/places/available?starts_at=2026-11-20T18:00:00Z&ends_at=2026-11-20T20:00:00Z&zone_id=1&limit=50&offset=0
+```
+
+```json
+{
+  "starts_at": "2026-11-20T18:00:00Z",
+  "ends_at": "2026-11-20T20:00:00Z",
+  "places": [
+    {
+      "place_id": 5,
+      "zone_id": 1,
+      "zone_name": "VIP",
+      "place_number": 3,
+      "device_id": 10,
+      "cpu": "Intel Core i7",
+      "gpu": "NVIDIA RTX 4070",
+      "ram_gb": 32
+    }
+  ]
+}
+```
+
+Без совпадений ответ остаётся `200`, поле `places` равно `[]`, а не `null`.
+Порядок стабилен: `place_id ASC`; пагинация выполняется в PostgreSQL.
+Несуществующая зона даёт `404`, существующая неактивная — `200` с пустым
+списком. Поддерживаются GET и HEAD; остальные методы возвращают `405`
+с `Allow: GET, HEAD`. Статический путь не воспринимается как ID места:
+маршруты CRUD `/api/places/{id}` A03 продолжают работать.
+
+| HTTP | Причина |
+|---|---|
+| `200` | Результат поиска, включая `places: []` |
+| `400` | Отсутствующие/повторные/неизвестные параметры, дата, прошлое начало, интервал или пагинация |
+| `404` | Указанная зона не существует |
+| `405` | Метод не поддерживается |
+| `500` | Внутренняя ошибка без SQL и параметров подключения в ответе |
+
+Проверка интервалов использует `tstzrange(..., '[)') && tstzrange(...)`.
+`tstzrange` строит диапазон времён с часовым поясом; `&&` проверяет его
+пересечение с искомым диапазоном. Граница `[)` включает начало, исключает
+конец: бронь 16:00–18:00 не мешает поиску 18:00–20:00, а бронь 19:00–21:00
+мешает. Эквивалентно `existing_start < requested_end AND existing_end > requested_start`.
+`BETWEEN` здесь не используется.
+
+`NOT EXISTS` означает «нет хотя бы одной конфликтующей записи».
+Поиск исключает место, если существует пересекающееся бронирование
+`pending`/`confirmed` или активная игровая сессия. `cancelled`, `completed`,
+`no_show` у бронирований и `completed`/`cancelled` у сессий не блокируют.
+JOIN зоны и компьютера одновременно исключает неактивные зоны, места
+`maintenance`/`retired`, отсутствующие компьютеры и оборудование не `working`.
+В Go не загружается история для ручной фильтрации; N+1 запросов нет.
+
+Для активной сессии обычно используется `[started_at, planned_end_at)`.
+Если плановое окончание уже наступило, но статус всё ещё `active`, конец
+считается **неограниченным до завершения сессии**. Поиск консервативно не
+обещает это место даже на будущий период. Это предотвращает ложное «свободно
+сейчас» у физически занятого компьютера. Существующие бронирования не
+отменяются. Сам поиск не создаёт и не изменяет брони; A07 дополнительно
+запрещает новую бронь на месте с просроченной активной сессией.
+После завершения сессии
+следующий поиск снова использует актуальное состояние.
+
+Единственный источник SQL-правил — `public.find_available_places` из
+`SQL_Scripts/a06_availability.sql`. Функция возвращает восемь полей ответа.
+Прежняя `get_available_places(starts_at, ends_at, zone_id)` сохраняет
+трёхполевый результат и использует общую функцию. Это устраняет различие
+старого SQL-поиска и API без копирования условий занятости.
+
+Репозиторий добавляет сортировку и страницу:
+
+```sql
+SELECT place_id, zone_id, zone_name, place_number, device_id, cpu, gpu, ram_gb
+FROM public.find_available_places($1, $2, $3)
+ORDER BY place_id ASC
+LIMIT $4 OFFSET $5;
+```
+
+Полный SQL внутри `public.find_available_places` (`p_*` — типизированные параметры функции):
+
+```sql
+SELECT p.place_id, p.zone_id, z.name::text, p.place_number,
+           d.device_id, d.cpu::text, d.gpu::text, d.ram_gb
+      FROM public.places AS p
+      JOIN public.zones AS z ON z.zone_id = p.zone_id
+      JOIN public.devices AS d ON d.place_id = p.place_id
+     WHERE p_starts_at IS NOT NULL
+       AND p_ends_at IS NOT NULL
+       AND p_ends_at > p_starts_at
+       AND (p_zone_id IS NULL OR p.zone_id = p_zone_id)
+       AND z.is_active = TRUE
+       AND p.status = 'active'
+       AND d.status = 'working'
+       AND NOT EXISTS (
+            SELECT 1 FROM public.reservations AS r
+             WHERE r.place_id = p.place_id
+               AND r.status IN ('pending', 'confirmed')
+               AND pg_catalog.tstzrange(r.starts_at, r.ends_at, '[)')
+                   && pg_catalog.tstzrange(p_starts_at, p_ends_at, '[)')
+       )
+       AND NOT EXISTS (
+            SELECT 1 FROM public.sessions AS s
+             WHERE s.place_id = p.place_id
+               AND s.status = 'active'
+               AND pg_catalog.tstzrange(
+                       s.started_at,
+                       CASE WHEN s.planned_end_at <= pg_catalog.statement_timestamp()
+                            THEN NULL::timestamptz ELSE s.planned_end_at END,
+                       '[)'
+                   ) && pg_catalog.tstzrange(p_starts_at, p_ends_at, '[)')
+       )
+     ORDER BY p.place_id ASC;
+```
+
+Новая функция `LANGUAGE SQL STABLE` не меняет данные и допускает встраивание
+планировщиком в запрос. Все таблицы квалифицированы схемой `public`.
+Новые индексы автоматически не добавляются: уже существуют
+`idx_places_zone`, `idx_reservations_place_start`, GiST-ограничение
+`ex_reservations_no_overlap`, частичный уникальный индекс
+`uq_sessions_one_active_per_place`, а также PK и UNIQUE установки компьютера.
+Для своей тестовой базы планы можно получить через
+`SQL_Scripts/explain_availability.sql`; результаты проверки описаны в
+`docs/availability-performance.md`.
+На отдельной PostgreSQL 18.6 проверены 5000 мест, 5000 устройств,
+13 504 бронирования и 200 активных сессий с платежами. Медиана пяти замеров:
+первая страница без зоны 4.851 мс, с зоной 3.164 мс, OFFSET 2000 — 5.319 мс.
+Функция встроилась в план; использованы GiST `ex_reservations_no_overlap`
+и `idx_places_zone`. Все три варианта вернули по 50 строк; новых индексов
+не потребовалось. Это измерения прогретого тестового набора, не гарантия
+задержки для произвольной рабочей базы.
+
+Файлы и функции:
+
+- `internal/model/availability.go` — составная модель `AvailablePlace`;
+  существующие модели зон, мест и устройств сохраняются.
+- `internal/repository/availability_repository.go` — `AvailabilityRepository`,
+  `NewAvailabilityRepository`, `FindAvailablePlaces`: один параметризованный
+  SQL SELECT и чтение строк.
+- `internal/service/availability_usecase.go` — `NewAvailabilityUseCase`,
+  `FindAvailablePlaces`: проверка интервала, лимитов и существования зоны.
+  `validAvailabilityTime` проверяет допустимые значения времени. Текущее время
+  внедряется функцией `now` для детерминированных тестов.
+- `cmd/server/availability_handlers.go` — `registerAvailabilityRoutes`, `find`,
+  `availabilityFilterFromRequest`, `availabilityTimestamp`,
+  `publicAvailablePlace`, `writeAvailabilityServiceError`: HTTP и JSON.
+- `internal/di/container.go`, `cmd/server/main.go` подключают общий пул,
+  репозиторий, сервис и маршрут; отдельный сервер не создаётся.
+- `SQL_Scripts/a06_availability.sql`, `install.sql`, `upgrade.sql` задают
+  повторяемую миграцию. Для существующей базы применяется `upgrade.sql`,
+  для новой пустой — `install.sql`.
+- OpenAPI, общий Swagger UI и тесты документации дополнены операцией поиска.
+- `cmd/server/place_handlers.go` содержит только необходимую правку
+  маршрутизации A03: зарезервированное `available` для неподдерживаемых
+  методов возвращает `405 Allow: GET, HEAD`, а не ошибку числового ID.
+- Общие фикстуры `internal/service/session_integration_test.go` и
+  `cmd/server/financial_api_integration_test.go` применяют миграцию A06
+  в каждой изолированной тестовой БД.
+
+Путь запроса: HTTP → Handler (query и RFC3339) → Service (правила и зона) →
+Repository (SELECT) → PostgreSQL → составная модель → DTO → HTTP JSON.
+
+Демонстрация преподавателю:
+
+1. Запустите приложение с установленной схемой и обновлениями.
+2. В Swagger `http://localhost:8080/swagger/` создайте активную зону через
+   Zones, активное место через Places и рабочий компьютер через Devices.
+   Используйте ID из ответов.
+3. Откройте **Availability → findAvailablePlaces → Try it out**. Укажите
+   начало через 10 минут и конец через час после начала, при необходимости
+   `zone_id`. Место попадёт в `places`.
+4. Через Devices смените статус компьютера на `maintenance`; следующий
+   поиск исключит место. Восстановите `working` и повторите поиск.
+5. На тестовых данных с бронями проверьте пересечение и касание границ;
+   отменённая бронь не мешает, `pending`/`confirmed` мешает при пересечении.
+6. Поиск ничего не резервирует: повторный GET можно выполнять без изменения
+   баланса, бронирований, сессий и платежей.
+
+Проверка PowerShell с будущим временем и URL-кодированием:
+
+```powershell
+$base = 'http://localhost:8080'
+$starts = [DateTimeOffset]::UtcNow.AddMinutes(10)
+$ends = $starts.AddHours(2)
+$from = [uri]::EscapeDataString($starts.ToString('o'))
+$to = [uri]::EscapeDataString($ends.ToString('o'))
+Invoke-RestMethod -Uri "$base/api/places/available?starts_at=$from&ends_at=$to&limit=50&offset=0"
+```
+
+Тесты находятся в `internal/service/availability_usecase_test.go`,
+`internal/service/availability_integration_test.go`,
+`cmd/server/availability_handlers_test.go` и
+`cmd/server/availability_api_integration_test.go`.
+Используется отдельная PostgreSQL и случайно названные тестовые базы;
+рабочая база не заполняется тестовыми данными.
+
+```powershell
+go test ./...
+go vet ./...
+go build -o bin/pcclub.exe ./cmd/server
+$env:TEST_POSTGRES_URL = 'postgres://test_admin:password@localhost:5432/postgres?sslmode=disable'
+go test -tags integration ./... -count=1
+go vet -tags integration ./...
+```
+
+Без `TEST_POSTGRES_URL` PostgreSQL-тесты пропускаются. API бронирования A07
+и новая логика запуска/завершения сессий A08 в A06 не добавляются.
+Спецификация A06 прошла внешний валидатор OpenAPI 3.0.3. Девять тестов
+Swagger/OpenAPI сопоставили схемы и маршруты с Go-кодом; headless Edge
+отобразил все 48 операций, Availability и кнопку Try it out. Все прежние
+пути и компоненты спецификации сохранены.
+
+При проверке A06 прошли `go test ./... -count=1`, `go vet ./...`,
+`go vet -tags integration ./...`, сборка `go build -o bin/pcclub.exe ./cmd/server`
+и полный `go test -tags integration ./... -count=1` на отдельной PostgreSQL 18.6.
+Проверены статусы и все варианты пересечения, касание границ `[)`, UTC-смещения,
+просроченная сессия до и после завершения, фильтры, пагинация и ошибки API.
+Поиск работает в read-only транзакции и не изменяет снимки таблиц; повторные
+запросы не резервируют места. HTTP-сценарий проходит через настоящий DI,
+маршруты, PostgreSQL и существующие сервисы сессий/оборудования.
+
+Настоящим `psql` из другого рабочего каталога проверены установка,
+демонстрационные данные, `upgrade.sql` дважды и отчёты. Снимки всех 14 таблиц
+сохранились после обоих обновлений. Новая функция возвращает восемь полей,
+совместимая старая — три; наборы ID совпадают. Проверены существующие
+финансовые, сессионные и аудиторские защиты, балансы и выручка 490.
+Все созданные для проверок и EXPLAIN базы удалены.
+
+## A07: бронирование компьютерных мест
+
+Модуль создаёт и изменяет бронирования в существующей таблице `reservations`.
+POST создаёт статус `pending` явно; прежний DEFAULT таблицы для старых
+SQL-клиентов не меняется. Бронирование занимает место на полуоткрытом
+интервале `[starts_at, ends_at)`. Отмена сохраняет запись и её аудит.
+Новых таблиц, способа оплаты или API запуска сессии по брони здесь нет.
+
+| Метод | Маршрут | Результат |
+|---|---|---|
+| `POST` | `/api/reservations` | Создать `pending`, `201`, объект и `Location` |
+| `GET` | `/api/reservations` | Список с фильтрами, `200`, `[]` при отсутствии записей |
+| `GET` | `/api/reservations/{id}` | Получить запись любого статуса, `200` |
+| `PATCH` | `/api/reservations/{id}` | Изменить открытую бронь или записать допустимый исход, `200` |
+| `POST` | `/api/reservations/{id}/confirm` | Подтвердить `pending`, `200` |
+| `POST` | `/api/reservations/{id}/cancel` | Отменить без удаления, `200` |
+
+DELETE не реализован: записи, связанные с историей клуба, не удаляются.
+Маршрут отвечает `405` с допустимыми методами в `Allow`.
+
+Пример создания (ID и даты условные; задавайте начало в будущем):
+
+```json
+{
+  "user_id": 5,
+  "place_id": 3,
+  "starts_at": "2026-11-20T18:00:00+03:00",
+  "ends_at": "2026-11-20T20:00:00+03:00",
+  "note": "Два часа"
+}
+```
+
+Ответ содержит `reservation_id`, `user_id`, `place_id`, `starts_at`, `ends_at`,
+`status`, `note`, `created_at`, `updated_at`. Необязательное примечание и
+неопределённый timestamp возвращаются обычным JSON `null`, а не `sql.Null*`.
+Время нормализуется в UTC с точностью PostgreSQL до микросекунд.
+
+В POST обязательны оба ID и обе даты. Начало не должно быть в прошлом,
+конец строго позже начала, длительность — не более 30 дней, как в A06.
+Даты — RFC3339 с явным часовым поясом. Проверяются существование и активность
+пользователя, зоны и места, наличие установленного исправного компьютера.
+Ниже различаются физический статус места/компьютера и занятость интервала.
+
+GET списка принимает `user_id`, `place_id`, `status`, `limit`, `offset`.
+ID-фильтры положительные; допустим любой из пяти точных статусов.
+По умолчанию возвращаются все статусы, сортировка `reservation_id ASC`.
+`limit` по умолчанию 50, диапазон 1–100; `offset` по умолчанию 0 и неотрицательный.
+Неизвестный, пустой, повторённый или некорректный query-параметр даёт `400`.
+Положительный отсутствующий ID-фильтр даёт пустой список.
+
+PATCH разрешает `place_id`, `starts_at`, `ends_at`, `note`.
+Отсутствующее поле сохраняется; `note:null` очищает примечание, `note:""`
+сохраняет пустую строку. Для остальных полей NULL запрещён. Пустой PATCH,
+неизвестные поля, неверный JSON-тип, несколько JSON-значений и тело больше
+1 МиБ дают `400`. Проверяется целиком полученный интервал, включая старое
+значение не переданной границы.
+
+Расположение и время можно менять только до исходного начала брони.
+Примечание можно менять у открытой записи и после начала, если она ещё
+не связана с игровой сессией. Смена `user_id` не поддерживается.
+
+Состояния и переходы:
+
+| Из | В | Условия и способ |
+|---|---|---|
+| `pending` | `confirmed` | `/confirm`, до начала, повторная проверка ресурсов |
+| `pending`, `confirmed` | `cancelled` | `/cancel`, без связи с сессией; запись остаётся |
+| `confirmed` | `completed` | Только `PATCH {"status":"completed"}`, окончание уже наступило |
+| `pending`, `confirmed` | `no_show` | Только `PATCH {"status":"no_show"}`, начало уже наступило |
+
+Запрос `status` должен состоять только из этого поля. Нельзя через PATCH
+подтвердить или отменить запись: для этого есть отдельные действия.
+`cancelled`, `completed`, `no_show` — терминальные статусы; дальнейшее
+редактирование запрещено. Повтор `/confirm` для подтверждённой записи и
+повтор `/cancel` для отменённой возвращают текущее состояние без UPDATE
+и без новой строки аудита, если бронь не связана с сессией.
+
+Любая ссылка `sessions.reservation_id` запрещает изменения через A07,
+включая отмену и запись исхода; проверяется и история завершённых сессий.
+Связывание игровой сессии с бронью и автоматическое завершение её жизненного
+цикла относятся к A08. В рамках A07 существующие сессии и платежи не меняются.
+Отмена не требует активности владельца или оборудования: иначе блокировка
+клиента или обслуживание компьютера не позволили бы освободить неиспользованную бронь.
+
+Защита от двойного бронирования выполняется в PostgreSQL:
+
+```sql
+CONSTRAINT ex_reservations_no_overlap EXCLUDE USING gist (
+    place_id WITH =,
+    tstzrange(starts_at, ends_at, '[)') WITH &&
+) WHERE (status IN ('pending', 'confirmed'))
+```
+
+Для одного места два блокирующих интервала не могут пересекаться.
+Ошибка SQLSTATE `23P01` превращается в HTTP `409` и откатывает транзакцию.
+Интервалы, у которых конец одного совпадает с началом другого, разрешены.
+UPDATE не конфликтует с собственной строкой; конкурирующие изменения всё
+равно проходят проверку GiST. Cancelled/completed/no_show не блокируют время.
+
+Создание выполняется в одной транзакции: блокировка владельца, затем места,
+проверка ресурсов и INSERT через прежний `SessionRepository.CreateReservation`.
+Изменение сначала читает запись, затем блокирует владельца, старое/новое места
+по возрастанию ID и строку брони. После ожидания принадлежность/место и
+использование сессией проверяются повторно; устаревшее состояние даёт `409`.
+Порядок согласован с существующими операциями сессий и оборудования.
+
+SQL-триггер проверки бронирования остаётся окончательной проверкой
+сессий и состояния ресурсов. Миграция A07 согласует просроченную активную
+сессию с правилом A06: после `planned_end_at` она блокирует будущую бронь
+до завершения. Имеющиеся брони не отменяются. Дополнительная защита UPDATE
+проверяет разрешённые переходы, терминальные записи и ссылку из сессии.
+EXCLUDE, внешние ключи и старые триггеры не удаляются.
+Проверка времени в SQL использует `clock_timestamp()` после получения
+блокировок мест. Фиксированный в начале команды `statement_timestamp()`
+не подходит для этой проверки: после ожидания начало брони могло уже пройти.
+Отдельный тест воспроизвёл позднее подтверждение до исправления и подтвердил
+его отклонение после исправления.
+
+Аудит пишет существующий `trg_audit_reservations` через `write_audit_log`
+в той же транзакции. Записываются INSERT/UPDATE и снимки до/после изменения.
+Ошибки обязательного аудита откатывают бронь; повторные действия без UPDATE
+не создают дубликатов. Второго вызова Go `auditRepo.Log` для этих событий нет.
+Без авторизации действующий человек неизвестен: `actor_user_id` остаётся NULL,
+а `user_id` брони обозначает владельца. Финансовый `/api/audit` не превращается
+в общий просмотр бронирований; при демонстрации журнал можно проверить SQL:
+
+```sql
+SELECT audit_id, entity_id, operation, old_data, new_data, actor_user_id, changed_at
+FROM audit_log
+WHERE entity_name = 'reservations'
+ORDER BY changed_at DESC, audit_id DESC;
+```
+
+| HTTP | Причина |
+|---|---|
+| `400` | JSON, обязательное поле отсутствует, ID, фильтры, пагинация, пустой PATCH или лишние поля действия |
+| `404` | Бронь, пользователь, место или зона отсутствуют |
+| `409` | Пересечение, недоступный ресурс, запрещённый переход, терминальная/использованная бронь, конфликт транзакций |
+| `422` | Некорректный интервал/тип исхода/данные корректного JSON-типа или неактивный пользователь |
+| `500` | Внутренняя ошибка без SQL и параметров подключения в ответе |
+
+Ограничения доступа: API бронирований сейчас публичен, авторизация не
+реализована. Любой клиент с доступом к серверу может передать чужой `user_id`,
+посмотреть брони и выполнить разрешённые по состоянию действия. Это не
+проверка владельца. Заголовок с ID клиента также не является аутентификацией.
+Демонстрируйте на localhost/в доверенной среде с тестовыми данными; перед
+реальным развёртыванием нужны настоящая аутентификация и права владельца/оператора.
+Отдельный токен финансового аудита не авторизует эти маршруты.
+
+Файлы и функции:
+
+- `internal/repository/reservation_repository.go`: `NewReservationRepository`,
+  прежний `CreateReservation` через делегирование `SessionRepository`,
+  `GetReservationByID`, `GetReservationByIDForUpdate`, `ListReservations`,
+  `ReservationHasSession`, `UpdateReservation`. SQL-запросы параметризованы.
+- `internal/service/reservation_usecase.go`: `NewReservationUseCase`,
+  `CreateReservation`, `GetReservation`, `ListReservations`, `UpdateReservation`,
+  `ConfirmReservation`, `CancelReservation`; валидация, состояние и транзакции.
+  `lockReservation` блокирует владельца, места и бронь с повторной проверкой;
+  `requireBookablePlace` проверяет ресурсы; `changeReservationStatus` управляет
+  переходами. `commitReservation`, `reservationTime`, `validateReservationInterval`,
+  `validReservationNote`, `openReservation`, `validReservationStatus`,
+  `sameReservationDetails`, `reservationError` отвечают за завершение транзакции,
+  время, данные, отсутствие лишних UPDATE и ожидаемые ошибки PostgreSQL.
+- `cmd/server/reservation_handlers.go`: `registerReservationRoutes`, шесть
+  обработчиков, DTO, разбор ID/JSON/фильтров и безопасные ошибки HTTP.
+- `internal/service/availability_integration_test.go`: сохранена проверка A06
+  для уже существующей будущей брони. Такая бронь подготавливается до появления
+  просроченной сессии, поскольку A07 запрещает создание новой брони после неё.
+  Производственный алгоритм поиска A06 не изменяется.
+- `internal/di/container.go` и `cmd/server/main.go`: общий пул, репозитории,
+  сервис и регистрация маршрутов.
+- `SQL_Scripts/a07_reservations.sql`, `install.sql`, `upgrade.sql`: повторяемое
+  обновление проверок без новых таблиц. Для существующей БД выполните
+  `upgrade.sql`, для новой пустой — `install.sql`.
+  `protect_reservation_state` и `trg_a07_reservation_state` защищают UPDATE;
+  прежняя `validate_reservation_availability` сохраняется и дополнительно
+  учитывает просроченные активные сессии.
+- `cmd/server/docs/openapi.json`, `docs/index.html`, `docs_handlers_test.go`,
+  `docs_browser_test.go`: общий Swagger с шестью операциями Reservations.
+
+Путь запроса: HTTP → Handler (JSON и параметры) → Service (время, ресурсы,
+жизненный цикл и транзакция) → Repository (SQL) → PostgreSQL (блокировки,
+GiST, триггеры и аудит) → модель → DTO → JSON и HTTP-статус.
+
+Демонстрация через `http://localhost:8080/swagger/`:
+
+1. Создайте активного пользователя, зону, место и исправный компьютер через
+   существующие группы. Все ID берите из ответов.
+2. В **Availability → findAvailablePlaces** задайте начало через 30 минут
+   и конец через час после начала. Найдите место в выбранной зоне.
+3. В **Reservations → createReservation** передайте пользователя, место и
+   тот же интервал. Получите `201`, `Location` и `pending`.
+4. Проверьте **getReservation**, **listReservations**, затем **updateReservation**
+   с `{"note":null}`. Подтвердите через **confirmReservation**.
+5. Повторите создание на тот же интервал: `409`. Поиск A06 теперь исключает место.
+6. Выполните **cancelReservation**: `200`, статус `cancelled`, запись сохранена.
+   Повторная отмена не создаёт новый аудит. A06 снова показывает место свободным.
+7. Для исходов `completed`/`no_show` используйте отдельные тестовые записи,
+   у которых уже наступило соответствующее время; будущая бронь такой исход
+   получить не может. Бронь, использованная сессией, остаётся защищённой.
+
+PowerShell-пример создания и отмены с фактически возвращёнными ID:
+
+```powershell
+$base = 'http://localhost:8080'
+$suffix = [guid]::NewGuid().ToString('N')
+$zone = Invoke-RestMethod -Method Post -Uri "$base/api/zones" -ContentType 'application/json' `
+    -Body (@{ name = "A07 demo $suffix" } | ConvertTo-Json)
+$place = Invoke-RestMethod -Method Post -Uri "$base/api/places" -ContentType 'application/json' `
+    -Body (@{ zone_id = $zone.zone_id; place_number = 1 } | ConvertTo-Json)
+Invoke-RestMethod -Method Post -Uri "$base/api/devices" -ContentType 'application/json' `
+    -Body (@{ place_id = $place.place_id; cpu = 'CPU'; gpu = 'GPU'; ram_gb = 16 } | ConvertTo-Json)
+$client = Invoke-RestMethod -Method Post -Uri "$base/api/users" -ContentType 'application/json' `
+    -Body (@{ username = "a07-$suffix"; email = "a07-$suffix@example.test"; password = 'demo-password' } | ConvertTo-Json)
+$starts = [DateTimeOffset]::UtcNow.AddMinutes(30)
+$ends = $starts.AddHours(1)
+$from = [uri]::EscapeDataString($starts.ToString('o'))
+$to = [uri]::EscapeDataString($ends.ToString('o'))
+$search = "$base/api/places/available?starts_at=$from&ends_at=$to&zone_id=$($zone.zone_id)"
+$available = Invoke-RestMethod -Uri $search
+$body = @{ user_id = $client.user_id; place_id = $available.places[0].place_id
+    starts_at = $starts.ToString('o'); ends_at = $ends.ToString('o'); note = 'A07 demo' } | ConvertTo-Json
+$booking = Invoke-RestMethod -Method Post -Uri "$base/api/reservations" -ContentType 'application/json' -Body $body
+$bookingId = $booking.reservation_id
+Invoke-RestMethod -Uri "$base/api/reservations?user_id=$($client.user_id)&status=pending"
+Invoke-RestMethod -Method Patch -Uri "$base/api/reservations/$bookingId" -ContentType 'application/json' -Body '{"note":null}'
+Invoke-RestMethod -Method Post -Uri "$base/api/reservations/$bookingId/confirm"
+try {
+    Invoke-RestMethod -Method Post -Uri "$base/api/reservations" -ContentType 'application/json' -Body $body
+} catch { Write-Host 'Expected conflict:' ([int]$_.Exception.Response.StatusCode) }
+Invoke-RestMethod -Uri $search
+Invoke-RestMethod -Method Post -Uri "$base/api/reservations/$bookingId/cancel"
+Invoke-RestMethod -Uri "$base/api/reservations/$bookingId"
+Invoke-RestMethod -Uri $search
+```
+
+Тесты: `internal/service/reservation_usecase_test.go`,
+`internal/service/reservation_integration_test.go`,
+`cmd/server/reservation_handlers_test.go`, `cmd/server/reservation_api_integration_test.go`.
+Общие фикстуры применяют миграцию A07 в случайно названной отдельной БД.
+Не используйте рабочую PostgreSQL для интеграционных проверок.
+
+```powershell
+go test ./...
+go vet ./...
+go build -o bin/pcclub.exe ./cmd/server
+$env:TEST_POSTGRES_URL = 'postgres://test_admin:password@localhost:5432/postgres?sslmode=disable'
+go test -tags integration ./... -count=1
+go vet -tags integration ./...
+```
+
+Без `TEST_POSTGRES_URL` PostgreSQL-тесты пропускаются. Для полного запуска
+нужна тестовая роль с `CREATEDB` и возможностью установить `btree_gist`.
+
+При проверке A07 прошли `go test ./... -count=1`, `go vet ./...`,
+`go vet -tags integration ./...`, сборка `go build -o bin/pcclub.exe ./cmd/server`
+и полный `go test -tags integration ./... -count=1` на отдельной PostgreSQL 18.6.
+Проверены пересечения `[)`, одновременные брони разных владельцев, статусы,
+отмена, перенос с откатом при конфликте, использованные сессиями записи,
+NULL-примечания, просроченные сессии и обе очередности гонки со стартом сессии.
+Ошибка обязательного аудита откатывает операцию; повторные confirm/cancel
+не добавляют аудит и не меняют `updated_at`. Фиктивный автор действия не задаётся.
+HTTP-сценарий проходит через настоящий DI и БД: поиск A06 → pending → confirm
+→ конфликт → cancel → место снова доступно; DELETE отсутствует, история остаётся.
+
+Один прежний тест A06 подготавливает будущую бронь до появления просроченной
+сессии: A07 теперь запрещает создание такой брони после неё. Сохранены все
+проверки доступности и неизменности ранее созданной записи.
+Настоящим `psql` проверены установка, demo, `upgrade.sql` дважды и отчёты.
+Снимки всех 14 таблиц сохранились; EXCLUDE GiST, аудит и защитные триггеры
+включены, балансы сверены, выручка равна 490. Тестовые базы удалены.
+
+Внешний валидатор подтвердил OpenAPI 3.0.3: 28 путей и 54 операции.
+Десять проверок Swagger/OpenAPI, включая headless Microsoft Edge, прошли;
+Reservations и Try it out отображаются. Прежние пути и схемы сохранены,
+два PowerShell-примера синтаксически проверены.
+
+## A08: полный жизненный цикл игровой сессии
+
+Используются прежние `StartSession`, `CompleteSession`, модели, общий пул
+PostgreSQL и финансовые операции B04. Повторной реализации списания денег нет.
+
+| Метод | Маршрут | Результат |
+|---|---|---|
+| `POST` | `/api/sessions` | Запуск и оплата, прежний `200 {"session_id":17}` |
+| `GET` | `/api/sessions` | Список с фильтрами и пагинацией, `200`, в том числе `[]` |
+| `GET` | `/api/sessions/{id}` | Полная сохранённая сессия, `200` |
+| `POST` | `/api/sessions/{id}/complete` | Завершение, `200 {"status":"completed"}` |
+
+Запуск принимает обязательные `user_id`, `place_id`, `tariff_id`,
+`duration_minutes`, `payment_method` и необязательные `discount_code`,
+`reservation_id`. Нужен один JSON-объект до 1 МиБ; неизвестные поля,
+явный `null`, несколько объектов подряд и неверные типы возвращают `400`.
+`reservation_id` при наличии — положительный ID, а не объект бронирования.
+
+```json
+{
+  "user_id": 5,
+  "place_id": 1,
+  "tariff_id": 2,
+  "duration_minutes": 60,
+  "payment_method": "balance",
+  "discount_code": "VIP20",
+  "reservation_id": 12
+}
+```
+
+При запуске проверяются активность пользователя, зоны, места, исправность
+установленного компьютера и активный тариф той же зоны. Длительность должна
+совпадать с тарифом; скидка — подходить по зоне, сроку и длительности.
+Цену клиент не передаёт: `base_price`, `discount_amount`, `total_price`
+вычисляются прежней финансовой логикой и остаются историческими снимками.
+Позднейшее изменение тарифа и завершение сессии их не пересчитывают.
+
+Для `cash` и `card` создаётся успешный платёж без списания внутреннего баланса.
+Для `balance` проверяются средства и создаётся отрицательная проводка
+`session_payment`; прежний SQL-триггер обновляет баланс единственный раз.
+Если после скидки итог равен нулю, сервер сам выбирает `method='free'` и не
+создаёт списание. Отправлять `free` в запросе нельзя.
+
+Запуск без `reservation_id` не может пересекаться с действующей бронью,
+даже если бронь принадлежит тому же пользователю. Для запуска по брони
+передайте её ID: владелец и место должны совпадать, статус — `pending` или
+`confirmed`, а весь фактический интервал сессии должен помещаться внутрь
+`[starts_at, ends_at)`. Раньше начала брони запуск запрещён. Оставьте небольшой
+запас в её конце: реальное начало включает время обработки запроса.
+Нельзя повторно использовать бронь, уже связанную с какой-либо сессией.
+
+До завершения игры связанная бронь сохраняет `pending`/`confirmed`.
+Завершение устанавливает сессии `completed` и фактическое `ended_at`,
+освобождая место и пользователя. В той же транзакции SQL-триггер переводит
+связанную бронь в `completed`, включая досрочное завершение игры.
+Публичные действия A07 по-прежнему не позволяют редактировать или отменять
+использованную бронь. Платёж, проводки и сохранённые цены при завершении
+сохраняются; автоматического возврата за неиспользованное время нет.
+Тело завершения можно не передавать либо передать `{}`.
+
+Повторное завершение `completed` даёт тот же `200`, без нового UPDATE,
+аудита, оплаты или списания. `cancelled` завершить нельзя: `409`.
+Нового API отмены сессии в A08 нет; существующая история не удаляется.
+
+Фильтры списка: `user_id`, `place_id`, `tariff_id`, `reservation_id`, `status`.
+Статусы: `active`, `completed`, `cancelled`. Фильтры объединяются условием AND.
+`limit` по умолчанию 50, от 1 до 100; `offset` по умолчанию 0, неотрицательный.
+Сортировка: `started_at DESC, session_id DESC`. Неизвестные, повторные,
+пустые или некорректные параметры дают `400`; корректный ID без совпадений
+в фильтре — `200 []`.
+
+```http
+GET /api/sessions?user_id=5&status=active&limit=50&offset=0
+```
+
+```json
+[
+  {
+    "session_id": 17,
+    "user_id": 5,
+    "place_id": 1,
+    "tariff_id": 2,
+    "reservation_id": null,
+    "discount_id": null,
+    "duration_minutes": 60,
+    "started_at": "2026-11-17T12:00:00Z",
+    "planned_end_at": "2026-11-17T13:00:00Z",
+    "ended_at": null,
+    "base_price": 150,
+    "discount_amount": 0,
+    "total_price": 150,
+    "status": "active",
+    "created_at": "2026-11-17T12:00:00Z",
+    "updated_at": "2026-11-17T12:00:00Z"
+  }
+]
+```
+
+GET одного ID возвращает такой же объект без внешнего массива.
+`reservation_id`, `discount_id`, `ended_at`, `updated_at` могут быть JSON `null`.
+
+Защита от одновременных запросов:
+
+- Сервис использует одну транзакцию и согласованный порядок блокировок:
+  пользователь → место → связанная бронь → записи тарифа/скидки при запуске.
+  Завершение блокирует те же родительские записи и сессию, повторно проверяя
+  её состояние после ожидания.
+- Уникальные частичные индексы `uq_sessions_one_active_per_user` и
+  `uq_sessions_one_active_per_place` остаются окончательной защитой БД.
+  Единственная связь `sessions.reservation_id` запрещает повторное использование.
+  Проверки пересечений используют общий с A07 замок места и SQL-триггеры.
+- Сессия, платёж, проводка и обязательный аудит коммитятся вместе. Ошибка
+  любого шага откатывает всё. Повтор параллельного запуска получает `409`.
+  У запуска нет ключа идемпотентности: после завершения новый POST означает
+  новую сессию, поэтому это не бессрочная защита от повтора запроса.
+
+| HTTP | Причина |
+|---|---|
+| `400` | Некорректные ID, JSON, длительность, фильтры или пагинация |
+| `404` | Пользователь, тариф, сессия или указанная бронь не найдены |
+| `409` | Занятое место/пользователь, пересечение, неподходящая бронь, запрещённое состояние или конкурентная операция |
+| `422` | Недостаточно средств, неактивные ресурсы, неподходящие тариф/скидка, неверная длительность или способ оплаты |
+| `500` | Внутренняя ошибка без SQL, секретов и реквизитов подключения в ответе |
+
+Для совместимости прежнего POST отсутствие/неактивность места обрабатывается
+существующей ошибкой доступности `422`. Отсутствующий или неподдерживаемый
+`payment_method` также даёт `422`.
+
+Путь запроса:
+
+```text
+HTTP /api/sessions
+  → session_handlers.go: JSON, ID, фильтры, HTTP-коды и DTO
+  → session_usecase.go: проверки, транзакция, прежний расчёт и оплата
+  → session_repository.go: параметризованные SELECT / INSERT / UPDATE
+  → PostgreSQL: блокировки, ограничения, финансовые триггеры и аудит
+  → Repository → Service → Handler → JSON-ответ
+```
+
+`SessionRepository` дополнен чтением ID, блокирующим чтением и списком.
+Методы: `GetSessionByID`, `GetSessionByIDForUpdate`, `ListSessions`.
+`SessionUseCase` дополнен `StartSessionWithReservation`, `GetSession`,
+`ListSessions`; прежние `StartSession` и `CompleteSession` сохранены.
+`registerSessionRoutes` регистрирует четыре маршрута через общий DI-контейнер.
+`SQL_Scripts/a08_sessions.sql` применяется после A07 из `install.sql` и
+`upgrade.sql`; схема таблиц и история платежей не меняются. Для существующей
+БД остановите приложение и выполните стандартное обновление:
+
+```powershell
+psql -h localhost -p 5432 -U postgres -d pcclub -v ON_ERROR_STOP=1 -f SQL_Scripts/upgrade.sql
+```
+
+SQL-объекты A08:
+
+| Объект | Назначение |
+|---|---|
+| `lock_session_claim`, `trg_a08_lock_session_claim` | При INSERT сначала блокируют пользователя, место и указанную бронь, в том числе для прямого SQL |
+| `protect_reservation_state` | Сохраняет защиту A07 и разрешает единственное исключение: `completed` для брони с реально завершённой совпадающей сессией |
+| `complete_session_reservation`, `trg_a08_complete_session_reservation` | После перехода сессии `active → completed` завершают связанную бронь в той же транзакции |
+| `validate_session_status_change`, прежний одноимённый триггер | Запрещают возвращение терминальной сессии в активную и изменение её фактического времени завершения |
+
+Аудит сессии остаётся в прежнем Go-сервисе, финансовый аудит — в SQL B11,
+а аудит изменения брони — в существующем SQL-триггере A07. Дублирующих
+записей не добавляется. Историческое поле actor сессии продолжает содержать
+ID её владельца для совместимости; без авторизации оно не подтверждает,
+кто фактически отправил запрос. Для SQL-аудита бронирования неизвестный
+`actor_user_id` остаётся NULL.
+
+Swagger доступен по `http://localhost:8080/swagger/`, группа **Sessions**:
+`startSession`, `listSessions`, `getSession`, `completeSession`.
+Прежний путь POST не дублируется. OpenAPI описывает все 16 полей сессии,
+нулевые ссылки, запросы, фильтры и ошибки; ресурсы UI локальные.
+
+Демонстрация без брони в PowerShell создаёт свои тестовые данные:
+
+```powershell
+$base = 'http://localhost:8080'
+$tag = [guid]::NewGuid().ToString('N').Substring(0, 8)
+$zone = Invoke-RestMethod -Method Post -Uri "$base/api/zones" -ContentType 'application/json' -Body (@{ name = "A08 $tag" } | ConvertTo-Json)
+$place = Invoke-RestMethod -Method Post -Uri "$base/api/places" -ContentType 'application/json' -Body (@{ zone_id = $zone.zone_id; place_number = 1 } | ConvertTo-Json)
+$device = Invoke-RestMethod -Method Post -Uri "$base/api/devices" -ContentType 'application/json' -Body (@{ place_id = $place.place_id; cpu = 'Demo CPU'; gpu = 'Demo GPU'; ram_gb = 16 } | ConvertTo-Json)
+$tariff = Invoke-RestMethod -Method Post -Uri "$base/api/tariffs" -ContentType 'application/json' -Body (@{ zone_id = $zone.zone_id; name = "A08 $tag"; duration_minutes = 60; price = 150 } | ConvertTo-Json)
+$user = Invoke-RestMethod -Method Post -Uri "$base/api/users" -ContentType 'application/json' -Body (@{ username = "a08-$tag"; email = "a08-$tag@example.com"; password = 'demo-secret' } | ConvertTo-Json)
+$sessionBody = @{ user_id = $user.user_id; place_id = $place.place_id; tariff_id = $tariff.tariff_id; duration_minutes = 60; payment_method = 'cash' }
+$started = Invoke-RestMethod -Method Post -Uri "$base/api/sessions" -ContentType 'application/json' -Body ($sessionBody | ConvertTo-Json)
+Invoke-RestMethod -Uri "$base/api/sessions/$($started.session_id)"
+Invoke-RestMethod -Uri "$base/api/sessions?user_id=$($user.user_id)&status=active&limit=50&offset=0"
+Invoke-RestMethod -Method Post -Uri "$base/api/sessions/$($started.session_id)/complete"
+# Повтор завершения безопасен; платёж не создаётся повторно.
+Invoke-RestMethod -Method Post -Uri "$base/api/sessions/$($started.session_id)/complete" -ContentType 'application/json' -Body '{}'
+```
+
+Продолжение той же демонстрации: бронь и оплата с баланса. Сервер и клиент
+должны иметь согласованное время. Начало брони через пять секунд, конец с
+запасом в две минуты сверх длительности тарифа; дождитесь начала перед запуском.
+
+```powershell
+$starts = [DateTimeOffset]::UtcNow.AddSeconds(5)
+$ends = $starts.AddMinutes(62)
+$reservationBody = @{ user_id = $user.user_id; place_id = $place.place_id; starts_at = $starts.ToString('o'); ends_at = $ends.ToString('o') } | ConvertTo-Json
+$booking = Invoke-RestMethod -Method Post -Uri "$base/api/reservations" -ContentType 'application/json' -Body $reservationBody
+Invoke-RestMethod -Method Post -Uri "$base/api/reservations/$($booking.reservation_id)/confirm"
+$headers = @{ 'Idempotency-Key' = [guid]::NewGuid().ToString() }
+Invoke-RestMethod -Method Post -Uri "$base/api/users/$($user.user_id)/balance/topups" -Headers $headers -ContentType 'application/json' -Body '{"amount":150,"method":"card"}'
+while ([DateTimeOffset]::UtcNow -lt $starts) { Start-Sleep -Milliseconds 200 }
+$sessionBody.payment_method = 'balance'
+$sessionBody.reservation_id = $booking.reservation_id
+$bookedSession = Invoke-RestMethod -Method Post -Uri "$base/api/sessions" -ContentType 'application/json' -Body ($sessionBody | ConvertTo-Json)
+# Бронь ещё confirmed, сессия active, баланс уже списан один раз.
+Invoke-RestMethod -Uri "$base/api/reservations/$($booking.reservation_id)"
+Invoke-RestMethod -Method Post -Uri "$base/api/sessions/$($bookedSession.session_id)/complete"
+# Теперь бронь completed; цены, платёж и проводка сохранены.
+Invoke-RestMethod -Uri "$base/api/reservations/$($booking.reservation_id)"
+Invoke-RestMethod -Uri "$base/api/users/$($user.user_id)/transactions"
+```
+
+API сессий пока не имеет авторизации. Любой клиент с доступом к серверу
+может просматривать сессии и запускать/завершать их от чужого имени.
+Проверка владельца брони сравнивает данные, но не подтверждает личность клиента.
+Нужны настоящая аутентификация и права владельца/оператора перед реальным
+развёртыванием; сейчас используйте localhost или доверенную демонстрационную
+среду. Отдельный токен финансового аудита не авторизует эти маршруты.
+
+Проверки A08 используют unit-тесты и отдельные случайно названные PostgreSQL-БД,
+а не рабочую базу. Общие тесты B04 и A02–A07 продолжают запускаться вместе:
+
+```powershell
+go test ./...
+go vet ./...
+go build ./cmd/server
+$env:TEST_POSTGRES_URL = 'postgres://test_admin:password@localhost:5432/postgres?sslmode=disable'
+go test -tags integration ./... -count=1
+```
+
+Для интеграционных тестов нужны `CREATEDB` и расширение `btree_gist`.
+Без `TEST_POSTGRES_URL` проверки PostgreSQL пропускаются. Для отдельной
+проверки отображения Swagger установите `B12_BROWSER_EXECUTABLE` в путь
+к Microsoft Edge/Chrome перед запуском тестов.
+
+Проверки документации A08: внешний валидатор подтвердил OpenAPI 3.0.3
+с 31 путём и 58 операциями; все прежние 54 операции и определения компонентов
+семантически сохранены. Прошли 11 проверок Swagger/OpenAPI, включая настоящее
+отображение всех операций и **Sessions → startSession → Try it out** в
+headless Microsoft Edge. Четыре PowerShell-блока раздела прошли синтаксический
+разбор. Отдельный `psql` проверил `install → demo → upgrade` дважды и отчёты
+из другой рабочей папки: снимки всех 14 таблиц совпали, три защитных триггера
+сессий включены, балансы сверены, выручка осталась 490.00. Временная БД удалена.
+
+Итоговая проверка A08 прошла: `go test ./... -count=1`, `go vet ./...`,
+`go build ./cmd/server` и `go test -tags integration ./... -count=1`.
+Интеграционные тесты действительно выполнялись на отдельной PostgreSQL 18.6
+на `127.0.0.1:55441`; каждый тест создавал и удалял свою БД. Полный прогон
+пакета сервисов занял около 99 секунд. Дополнительно прошёл
+`go vet -tags integration ./...`. После окончательной проверки обработки
+конфликтов блокировок повторно прошли обычные тесты, vet, сборка и все
+целевые unit/HTTP/PostgreSQL-тесты жизненного цикла A08.
+
+Файлы, затронутые A08:
+
+- API: `cmd/server/session_handlers.go`, `cmd/server/main.go`.
+- Repository и Service: `internal/repository/session_repository.go`,
+  `internal/service/session_usecase.go`.
+- SQL: `SQL_Scripts/a08_sessions.sql`, `SQL_Scripts/install.sql`,
+  `SQL_Scripts/upgrade.sql`.
+- Новые тесты: `internal/service/session_lifecycle_test.go`,
+  `internal/service/session_lifecycle_integration_test.go`,
+  `cmd/server/session_handlers_test.go`, `cmd/server/session_api_integration_test.go`.
+- Существующие тесты и настройки тестовых БД:
+  `internal/service/session_usecase_test.go`,
+  `internal/service/session_integration_test.go`,
+  `internal/service/reservation_integration_test.go`,
+  `cmd/server/financial_api_integration_test.go`. В проверке A07 изменено
+  только ожидаемое число событий аудита: фактическое завершение связанной
+  сессии теперь законно добавляет изменение статуса брони.
+- Документация: `README.md`, `cmd/server/docs/openapi.json`,
+  `cmd/server/docs/index.html`, `cmd/server/docs_handlers_test.go`,
+  `cmd/server/docs_browser_test.go`.
+
+## A09: защита от конкурентных бронирований и запуска сессий
+
+Используются прежние маршруты A07/A08 и одна PostgreSQL. Новых API,
+таблиц, глобальных Go-mutex и отдельного пула нет. Защита работает между
+запросами разных экземпляров сервера: все они договариваются через блокировки
+и ограничения общей БД, а не через память одного процесса.
+
+Поиск A06 показывает только снимок свободных мест. После поиска другой
+клиент может занять место; окончательная проверка выполняется при создании
+брони или запуске сессии внутри транзакции.
+
+Механизм защиты:
+
+1. Начинается новая транзакция `READ COMMITTED`. Сначала блокируется строка
+   пользователя, затем строка места через `SELECT ... FOR UPDATE`.
+   При переносе брони старое и новое места блокируются по возрастанию ID.
+   Затем блокируются бронь/сессия; при запуске удерживаются прежние разделяемые
+   блокировки тарифа и скидки. Это общий порядок A07/A08, дополненный повтором
+   только действительно временных ошибок транзакции.
+2. Конкурирующий запрос ждёт освобождения того же места. После ожидания
+   следующий SQL-запрос видит уже зафиксированную бронь или сессию и заново
+   проверяет доступность. Отмена освобождает интервал изменением статуса,
+   а не удалением истории. При редактировании повторно проверяется актуальная
+   запись после получения блокировок.
+3. Существующее `ex_reservations_no_overlap` (`EXCLUDE USING gist`) запрещает
+   пересекающиеся интервалы одного места для `pending`/`confirmed`.
+   Интервалы полуоткрытые `[start,end)`, поэтому соприкасающиеся границы
+   не конфликтуют. Уникальные индексы `uq_sessions_one_active_per_place`
+   и `uq_sessions_one_active_per_user` запрещают вторую активную сессию.
+   Прежние триггеры согласуют бронирования и сессии между двумя таблицами.
+4. Сессия, платёж, проводка и обязательный аудит создаются в одной транзакции.
+   Проигравший запрос полностью откатывается. Только победитель может
+   зафиксировать списание; дополнительного Go-списания в A09 нет.
+
+В A09 дополнительно закрыта ошибка изоляции: одна блокировка строки сама
+по себе не обновляет снимок `REPEATABLE READ`. Такой клиент мог дождаться
+другого запроса, но затем не увидеть его конфликтующую запись в другой
+таблице. Смешивание `SERIALIZABLE` и `READ COMMITTED` клиентов тоже нельзя
+считать общей гарантией SSI. Поэтому сервисы явно начинают `READ COMMITTED`
+через `database.BeginReadCommitted`, независимо от настройки по умолчанию.
+Новый `require_claim_read_committed()` и два триггера `trg_a09_claim_isolation`
+на `reservations`/`sessions` запрещают INSERT/UPDATE из транзакции с постоянным
+снимком (`0A000`, ошибка конфигурации). Для прямого SQL используйте:
+
+```sql
+BEGIN ISOLATION LEVEL READ COMMITTED;
+-- INSERT/UPDATE reservations или sessions; прежние ограничения сохраняются.
+COMMIT;
+```
+
+`READ UNCOMMITTED` в PostgreSQL имеет семантику `READ COMMITTED` и также
+допускается SQL-проверкой. Отказ по изоляции не снимает ограничения и не
+меняет данные: нужно начать новую транзакцию с поддерживаемым уровнем.
+
+Ошибки различаются по SQLSTATE и имени известного ограничения:
+
+| SQLSTATE | Что означает | Поведение API |
+|---|---|---|
+| `23P01` | Пересечение броней по `ex_reservations_no_overlap` | `409`, без автоматического повтора |
+| `23505` | Известный уникальный индекс активной сессии, связи брони или повторного платежа | Соответствующий бизнес-конфликт `409`, без повтора |
+| `40P01` | PostgreSQL прервал транзакцию из-за deadlock | Полный откат и ограниченный повтор |
+| `40001` | PostgreSQL прервал транзакцию из-за конфликта сериализации | Полный откат и ограниченный повтор |
+| `55P03` | Не удалось получить блокировку | Полный откат и ограниченный повтор |
+| Прочие ошибки | Например, неизвестное ограничение, недоступная БД или неверная конфигурация | Обычная обработка ошибки; внутренние детали не раскрываются |
+
+Повторяется вся операция в новой транзакции, начиная с чтения данных.
+Всего не более трёх попыток, с паузами 10 и 20 мс; отмена контекста прекращает
+ожидание. Один SQL-запрос внутри уже прерванной транзакции не повторяется.
+Если временная ошибка остаётся, возвращаются `503` и `Retry-After: 1`:
+
+```http
+HTTP/1.1 503 Service Unavailable
+Content-Type: application/json; charset=utf-8
+Retry-After: 1
+```
+
+```json
+{"error":"временный конфликт транзакций, повторите запрос"}
+```
+
+Занятое место или пересечение после ожидания — по-прежнему `409`, а не `503`
+и не `500`. Сетевые ошибки, тайм-ауты, отмена запроса и неопределённый результат
+COMMIT автоматически не повторяются: при неизвестном исходе нельзя безопасно
+создавать ещё один платёж. Новый ключ идемпотентности для сессий A09 не вводит;
+после завершения сессии новый POST без брони означает новую сессию, как в A08.
+Swagger описывает временный `503` отдельно от бизнес-конфликта `409`.
+
+SQL-скрипт `SQL_Scripts/a09_concurrency.sql` применяется после A08 через
+`install.sql`/`upgrade.sql`, повторно применим и не меняет финансовую историю.
+Для существующей БД остановите приложение и выполните обычный `upgrade.sql`
+по инструкции запуска. `create_comp_club.sql` повторно на существующей БД
+не запускайте.
+
+Тесты A09 используют настоящую PostgreSQL и отдельные случайно названные БД.
+Они проверяют 10 заявок на один интервал, независимые места, конкурирующие
+сессии по пользователю и месту, бронь против сессии в обоих порядках, отмену
+против новой брони, изменение интервалов и встречные переносы. Проверяются
+сами строки БД, отсутствие пересечений/дублирующихся активных сессий,
+платежи, проводки, аудит и баланс. HTTP-тест с двумя серверами и 10 разными
+пользователями требует ровно один `201` и девять `409`, одну бронь и одну
+запись аудита. Отдельная настоящая SQL-ошибка `40001` при записи аудита
+проверяет три полностью откатившиеся попытки и ответ `503` без сохранённых
+броней, платежей или лишнего аудита; после устранения ошибки запрос проходит.
+
+```powershell
+go test ./...
+go vet ./...
+go build ./cmd/server
+$env:TEST_POSTGRES_URL = 'postgres://test_admin:password@localhost:5432/postgres?sslmode=disable'
+go test -tags integration ./... -count=1
+```
+
+Без `TEST_POSTGRES_URL` проверки PostgreSQL пропускаются. Для них нужна
+тестовая роль с `CREATEDB` и возможностью установить `btree_gist`; рабочая
+БД не используется. A09 не добавляет авторизацию: ограничения публичных
+демонстрационных маршрутов остаются такими же, как в A07/A08.
+
+Проверки документации A09 прошли: 12 тестов Swagger/OpenAPI, включая настоящее
+отображение UI в headless Microsoft Edge, внешний OpenAPI-валидатор и разбор
+PowerShell-примера. Спецификация сохраняет 58 операций и 31 путь; `503`
+добавлен только к шести изменяющим операциям бронирований/сессий. Независимый
+`psql` применил `install → demo → upgrade` дважды из другой папки: снимки всех
+14 таблиц совпали, оба триггера изоляции A09 включены. Временная БД удалена.
 
 ## B02: CRUD пользователей и просмотр баланса
 

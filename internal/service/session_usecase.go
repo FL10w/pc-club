@@ -18,35 +18,50 @@ import (
 )
 
 var (
-	ErrAlreadyActiveSession   = errors.New("у пользователя уже активная сессия")
-	ErrDurationMismatch       = errors.New("длительность сессии не совпадает с тарифом")
-	ErrDiscountNotApplicable  = errors.New("скидка не применима к этой сессии")
-	ErrInvalidPaymentMethod   = errors.New("недопустимый способ оплаты")
-	ErrInsufficientBalance    = errors.New("недостаточно средств на балансе")
-	ErrPlaceNotFound          = errors.New("место не найдено или неактивно")
-	ErrSessionNotActive       = errors.New("сессия не найдена или уже завершена")
-	ErrInvalidSessionInput    = errors.New("некорректные ID или длительность сессии")
-	ErrUserBlocked            = errors.New("пользователь заблокирован")
-	ErrTariffNotFound         = errors.New("тариф не найден")
-	ErrTariffNotApplicable    = errors.New("тариф неактивен или не подходит для зоны места")
-	ErrInvalidSessionPrice    = errors.New("некорректная стоимость сессии")
-	ErrPlaceUnavailable       = errors.New("место занято или забронировано на это время")
-	ErrSessionPaymentConflict = errors.New("платёж или списание для этой сессии уже зарегистрированы")
+	ErrAlreadyActiveSession     = errors.New("у пользователя уже активная сессия")
+	ErrDurationMismatch         = errors.New("длительность сессии не совпадает с тарифом")
+	ErrDiscountNotApplicable    = errors.New("скидка не применима к этой сессии")
+	ErrInvalidPaymentMethod     = errors.New("недопустимый способ оплаты")
+	ErrInsufficientBalance      = errors.New("недостаточно средств на балансе")
+	ErrPlaceNotFound            = errors.New("место не найдено или неактивно")
+	ErrSessionNotActive         = errors.New("сессия не найдена или уже завершена")
+	ErrInvalidSessionInput      = errors.New("некорректные ID или длительность сессии")
+	ErrUserBlocked              = errors.New("пользователь заблокирован")
+	ErrTariffNotFound           = errors.New("тариф не найден")
+	ErrTariffNotApplicable      = errors.New("тариф неактивен или не подходит для зоны места")
+	ErrInvalidSessionPrice      = errors.New("некорректная стоимость сессии")
+	ErrPlaceUnavailable         = errors.New("место занято или забронировано на это время")
+	ErrSessionPaymentConflict   = errors.New("платёж или списание для этой сессии уже зарегистрированы")
+	ErrInvalidSessionID         = errors.New("ID сессии должен быть положительным числом")
+	ErrInvalidSessionFilter     = errors.New("некорректные фильтры сессий")
+	ErrSessionNotFound          = errors.New("сессия не найдена")
+	ErrSessionConflict          = errors.New("состояние сессии изменилось, повторите запрос")
+	ErrReservationNotApplicable = errors.New("бронирование не подходит по владельцу, месту, времени или статусу")
 )
 
 // SessionUseCase orchestrates session reservation and start.
 type SessionUseCase interface {
 	StartSession(ctx context.Context, db database.DB, userID, placeID, tariffID int64, durationMinutes int, discountCode, paymentMethod string) (*model.Session, error)
+	StartSessionWithReservation(ctx context.Context, db database.DB, userID, placeID, tariffID int64, durationMinutes int, discountCode, paymentMethod string, reservationID int64) (*model.Session, error)
+	GetSession(ctx context.Context, db database.DB, sessionID int64) (*model.Session, error)
+	ListSessions(ctx context.Context, db database.DB, filter SessionFilter) ([]model.Session, error)
 	CompleteSession(ctx context.Context, db database.DB, sessionID int64) error
 }
 
+type SessionFilter struct {
+	Limit, Offset                            int
+	UserID, PlaceID, TariffID, ReservationID *int64
+	Status                                   *string
+}
+
 type sessionUseCase struct {
-	sessionRepo repository.SessionRepository
-	userRepo    repository.UserRepository
-	tariffRepo  repository.TariffRepository
-	zoneRepo    repository.ZoneRepository
-	moneyRepo   repository.MoneyRepository
-	auditRepo   repository.AuditRepository
+	sessionRepo     repository.SessionRepository
+	userRepo        repository.UserRepository
+	tariffRepo      repository.TariffRepository
+	zoneRepo        repository.ZoneRepository
+	moneyRepo       repository.MoneyRepository
+	auditRepo       repository.AuditRepository
+	reservationRepo repository.ReservationRepository
 }
 
 func NewSessionUseCase(
@@ -58,12 +73,13 @@ func NewSessionUseCase(
 	auditRepo repository.AuditRepository,
 ) SessionUseCase {
 	return &sessionUseCase{
-		sessionRepo: sessionRepo,
-		userRepo:    userRepo,
-		tariffRepo:  tariffRepo,
-		zoneRepo:    zoneRepo,
-		moneyRepo:   moneyRepo,
-		auditRepo:   auditRepo,
+		sessionRepo:     sessionRepo,
+		userRepo:        userRepo,
+		tariffRepo:      tariffRepo,
+		zoneRepo:        zoneRepo,
+		moneyRepo:       moneyRepo,
+		auditRepo:       auditRepo,
+		reservationRepo: repository.NewReservationRepository(sessionRepo),
 	}
 }
 
@@ -78,6 +94,25 @@ func (s *sessionUseCase) StartSession(
 	durationMinutes int,
 	discountCode, paymentMethod string,
 ) (*model.Session, error) {
+	return retryTransaction(ctx, func() (*model.Session, error) {
+		session, err := s.startSession(ctx, db, userID, placeID, tariffID, durationMinutes, discountCode, paymentMethod, nil)
+		return session, sessionStartError(err)
+	})
+}
+
+// StartSessionWithReservation adds a booking to the existing financial flow.
+// The original StartSession remains available for walk-in clients.
+func (s *sessionUseCase) StartSessionWithReservation(ctx context.Context, db database.DB, userID, placeID, tariffID int64, durationMinutes int, discountCode, paymentMethod string, reservationID int64) (*model.Session, error) {
+	if reservationID <= 0 {
+		return nil, ErrInvalidReservationID
+	}
+	return retryTransaction(ctx, func() (*model.Session, error) {
+		session, err := s.startSession(ctx, db, userID, placeID, tariffID, durationMinutes, discountCode, paymentMethod, &reservationID)
+		return session, sessionStartError(err)
+	})
+}
+
+func (s *sessionUseCase) startSession(ctx context.Context, db database.DB, userID, placeID, tariffID int64, durationMinutes int, discountCode, paymentMethod string, reservationID *int64) (*model.Session, error) {
 	switch paymentMethod {
 	case "cash", "card", "balance":
 	default:
@@ -91,7 +126,7 @@ func (s *sessionUseCase) StartSession(
 		return nil, ErrInvalidSessionInput
 	}
 
-	tx, err := db.Begin(ctx)
+	tx, err := database.BeginReadCommitted(ctx, db)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +152,9 @@ func (s *sessionUseCase) StartSession(
 		return nil, ErrAlreadyActiveSession
 	}
 
-	place, err := s.zoneRepo.GetPlaceByID(ctx, tx, placeID)
+	// A07, device maintenance and session writers all lock the place before
+	// a reservation/session row. This keeps availability checks current.
+	place, err := s.zoneRepo.GetPlaceByIDForUpdate(ctx, tx, placeID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrPlaceNotFound
@@ -126,6 +163,39 @@ func (s *sessionUseCase) StartSession(
 	}
 	if place.Status != "active" {
 		return nil, ErrPlaceNotFound
+	}
+	zone, err := s.zoneRepo.GetZoneByID(ctx, tx, place.ZoneID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrPlaceNotFound
+		}
+		return nil, err
+	}
+	if !zone.IsActive {
+		return nil, ErrPlaceNotFound
+	}
+	device, err := s.zoneRepo.GetDeviceByPlace(ctx, tx, placeID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrPlaceNotFound
+		}
+		return nil, err
+	}
+	if device.Status != "working" {
+		return nil, ErrPlaceNotFound
+	}
+	var reservation *model.Reservation
+	if reservationID != nil {
+		reservation, err = s.reservationRepo.GetReservationByIDForUpdate(ctx, tx, *reservationID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, ErrReservationNotFound
+			}
+			return nil, sessionStartError(err)
+		}
+		if reservation.UserID != userID || reservation.PlaceID != placeID || !openReservation(reservation.Status) {
+			return nil, ErrReservationNotApplicable
+		}
 	}
 
 	tariff, err := s.tariffRepo.GetTariffByID(ctx, tx, tariffID)
@@ -146,14 +216,10 @@ func (s *sessionUseCase) StartSession(
 		return nil, ErrDurationMismatch
 	}
 
-	// Truncate to microseconds so started_at and planned_end_at survive
-	// PostgreSQL timestamptz precision unchanged and stay consistent.
-	startedAt := time.Now().UTC().Truncate(time.Microsecond)
-	plannedEndAt := startedAt.Add(time.Duration(durationMinutes) * time.Minute)
-
 	basePrice := money.Round2(tariff.Price)
 	discountAmount := 0.0
 	var discountID sql.NullInt64
+	var discount *model.Discount
 
 	if discountCode != "" {
 		disc, err := s.tariffRepo.GetDiscountByCode(ctx, tx, discountCode)
@@ -163,14 +229,25 @@ func (s *sessionUseCase) StartSession(
 			}
 			return nil, err
 		}
-		if err := validateDiscount(disc, place.ZoneID, durationMinutes, startedAt); err != nil {
+		discount = disc
+		discountID = sql.NullInt64{Int64: disc.DiscountID, Valid: true}
+	}
+
+	// Capture the actual start after every possibly blocking pricing read.
+	// A wait must not make an expired discount or booking look applicable.
+	startedAt := time.Now().UTC().Truncate(time.Microsecond)
+	plannedEndAt := startedAt.Add(time.Duration(durationMinutes) * time.Minute)
+	if reservation != nil && (startedAt.Before(reservation.StartsAt) || plannedEndAt.After(reservation.EndsAt)) {
+		return nil, ErrReservationNotApplicable
+	}
+	if discount != nil {
+		if err := validateDiscount(discount, place.ZoneID, durationMinutes, startedAt); err != nil {
 			return nil, err
 		}
-		discountAmount, err = calculateDiscount(basePrice, disc.DiscountType, disc.Value, disc.MaxDiscountAmount)
+		discountAmount, err = calculateDiscount(basePrice, discount.DiscountType, discount.Value, discount.MaxDiscountAmount)
 		if err != nil {
 			return nil, err
 		}
-		discountID = sql.NullInt64{Int64: disc.DiscountID, Valid: true}
 	}
 
 	// Both operands are already monetary values; subtract integer cents.
@@ -205,6 +282,9 @@ func (s *sessionUseCase) StartSession(
 		BasePrice:       basePrice,
 		DiscountAmount:  discountAmount,
 		TotalPrice:      totalPrice,
+	}
+	if reservationID != nil {
+		sess.ReservationID = sql.NullInt64{Int64: *reservationID, Valid: true}
 	}
 
 	sessionID, err := s.sessionRepo.StartSession(ctx, tx, sess)
@@ -268,24 +348,104 @@ func (s *sessionUseCase) StartSession(
 	return sess, nil
 }
 
-// CompleteSession ends the session and writes an audit entry atomically.
-// The repository returns the session owner (RETURNING user_id), which is
-// recorded as the audit actor.
-func (s *sessionUseCase) CompleteSession(ctx context.Context, db database.DB, sessionID int64) error {
-	endedAt := time.Now().UTC()
+func (s *sessionUseCase) GetSession(ctx context.Context, db database.DB, sessionID int64) (*model.Session, error) {
+	if sessionID <= 0 {
+		return nil, ErrInvalidSessionID
+	}
+	session, err := s.sessionRepo.GetSessionByID(ctx, db, sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrSessionNotFound
+	}
+	return session, err
+}
 
-	tx, err := db.Begin(ctx)
+func (s *sessionUseCase) ListSessions(ctx context.Context, db database.DB, filter SessionFilter) ([]model.Session, error) {
+	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
+		return nil, ErrInvalidPagination
+	}
+	for _, id := range []*int64{filter.UserID, filter.PlaceID, filter.TariffID, filter.ReservationID} {
+		if id != nil && *id <= 0 {
+			return nil, ErrInvalidSessionFilter
+		}
+	}
+	if filter.Status != nil && *filter.Status != "active" && *filter.Status != "completed" && *filter.Status != "cancelled" {
+		return nil, ErrInvalidSessionFilter
+	}
+	result, err := s.sessionRepo.ListSessions(ctx, db, repository.SessionFilter{Limit: filter.Limit, Offset: filter.Offset, UserID: filter.UserID, PlaceID: filter.PlaceID, TariffID: filter.TariffID, ReservationID: filter.ReservationID, Status: filter.Status})
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		result = make([]model.Session, 0)
+	}
+	return result, nil
+}
+
+// CompleteSession ends an active session and records audit in one transaction.
+// Repeating a successful completion is a read-only success; it never charges
+// again, changes ended_at or creates another audit event. A08 SQL synchronizes
+// the linked reservation as part of the same UPDATE.
+func (s *sessionUseCase) CompleteSession(ctx context.Context, db database.DB, sessionID int64) error {
+	_, err := retryTransaction(ctx, func() (struct{}, error) {
+		return struct{}{}, sessionStartError(s.completeSession(ctx, db, sessionID))
+	})
+	return err
+}
+
+func (s *sessionUseCase) completeSession(ctx context.Context, db database.DB, sessionID int64) error {
+	if sessionID <= 0 {
+		return ErrInvalidSessionID
+	}
+
+	tx, err := database.BeginReadCommitted(ctx, db)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	snapshot, err := s.sessionRepo.GetSessionByID(ctx, tx, sessionID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrSessionNotFound
+		}
+		return sessionStartError(err)
+	}
+	// The same parent-first order as start and A07 avoids completion/booking
+	// deadlocks and serializes a new start with release of the old place.
+	if _, err := s.userRepo.GetByIDForUpdate(ctx, tx, snapshot.UserID); err != nil {
+		return sessionStartError(err)
+	}
+	if _, err := s.zoneRepo.GetPlaceByIDForUpdate(ctx, tx, snapshot.PlaceID); err != nil {
+		return sessionStartError(err)
+	}
+	if snapshot.ReservationID.Valid {
+		if _, err := s.reservationRepo.GetReservationByIDForUpdate(ctx, tx, snapshot.ReservationID.Int64); err != nil {
+			return sessionStartError(err)
+		}
+	}
+	current, err := s.sessionRepo.GetSessionByIDForUpdate(ctx, tx, sessionID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrSessionNotFound
+		}
+		return sessionStartError(err)
+	}
+	if current.Status == "completed" {
+		return nil
+	}
+	if current.Status != "active" {
+		return ErrSessionNotActive
+	}
+	endedAt := time.Now().UTC().Truncate(time.Microsecond)
+	if endedAt.Before(current.StartedAt) {
+		return ErrSessionConflict
+	}
 
 	actorID, err := s.sessionRepo.CompleteSession(ctx, tx, sessionID, endedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrSessionNotActive
 		}
-		return err
+		return sessionStartError(err)
 	}
 
 	if err := s.auditRepo.Log(ctx, tx, &model.AuditLog{
@@ -305,7 +465,7 @@ func (s *sessionUseCase) CompleteSession(ctx context.Context, db database.DB, se
 		return err
 	}
 
-	return tx.Commit(ctx)
+	return sessionStartError(tx.Commit(ctx))
 }
 
 // validateDiscount mirrors the applicability checks of the
@@ -376,12 +536,20 @@ func sessionStartError(err error) error {
 			return ErrAlreadyActiveSession
 		case "uq_sessions_one_active_per_place":
 			return ErrPlaceUnavailable
+		case "sessions_reservation_id_key":
+			return ErrReservationNotApplicable
 		case "uq_payments_successful_session", "uq_balance_transaction_once_per_payment_type":
 			return ErrSessionPaymentConflict
 		}
 	}
+	if retryable := transactionRetryError(err); errors.Is(retryable, ErrTransactionRetryable) {
+		return retryable
+	}
 	if pgErr.Code != "23514" {
 		return err
+	}
+	if pgErr.ConstraintName == "a08_session_state" || pgErr.ConstraintName == "a08_session_reservation_state" {
+		return ErrSessionConflict
 	}
 	message := pgErr.Message
 	switch {
@@ -402,6 +570,10 @@ func sessionStartError(err error) error {
 		return ErrInvalidSessionPrice
 	case message == "The place is reserved for this time interval":
 		return ErrPlaceUnavailable
+	case strings.HasPrefix(message, "Reservation ") && strings.HasSuffix(message, " does not exist"):
+		return ErrReservationNotFound
+	case strings.HasPrefix(message, "Reservation ") && strings.HasSuffix(message, " does not match this session"):
+		return ErrReservationNotApplicable
 	case strings.HasPrefix(message, "Discount ") &&
 		(strings.HasSuffix(message, " does not exist") || strings.HasSuffix(message, " is not applicable to this session")),
 		strings.HasPrefix(message, "Incorrect discount amount:"):

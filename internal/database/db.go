@@ -44,3 +44,22 @@ func (d *PgxPoolDB) Exec(ctx context.Context, sql string, args ...interface{}) (
 func (d *PgxPoolDB) Begin(ctx context.Context) (pgx.Tx, error) {
 	return d.pool.Begin(ctx)
 }
+
+// BeginTx lets concurrency-sensitive use cases select their isolation without
+// changing the default used by existing financial and management modules.
+func (d *PgxPoolDB) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	return d.pool.BeginTx(ctx, options)
+}
+
+// BeginReadCommitted gives every statement fresh visibility after a parent row
+// lock wait. Cross-table reservation/session checks depend on this property.
+func BeginReadCommitted(ctx context.Context, db DB) (pgx.Tx, error) {
+	if starter, ok := db.(interface {
+		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+	}); ok {
+		return starter.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	}
+	// Keep DB implementations and nested transactions compatible. SQL A09
+	// rejects writes if an existing caller transaction has an unsafe snapshot.
+	return db.Begin(ctx)
+}

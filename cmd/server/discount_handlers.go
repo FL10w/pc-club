@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 	"myproject/internal/model"
 	"myproject/internal/service"
 )
+
+var discountTimestampPattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$`)
 
 type createDiscountReq struct {
 	ZoneID             *int64          `json:"zone_id"`
@@ -288,6 +291,9 @@ func decodeDiscountJSON(w http.ResponseWriter, r *http.Request, target any) erro
 		return errors.New("invalid discount JSON object")
 	}
 	for name, value := range fields {
+		if (name == "valid_from" || name == "valid_to") && !bytes.Equal(bytes.TrimSpace(value), []byte("null")) && !validDiscountTimestamp(value) {
+			return errors.New("timestamps must use RFC3339 with a valid time zone")
+		}
 		switch name {
 		case "name", "code", "discount_type", "value", "valid_from", "is_active":
 			if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
@@ -304,6 +310,25 @@ func decodeDiscountJSON(w http.ResponseWriter, r *http.Request, target any) erro
 		return errors.New("invalid discount field type or timestamp")
 	}
 	return nil
+}
+
+// time.UnmarshalJSON accepts a few non-RFC3339 forms through its fallback
+// parser, including +24:00 and +02:60. Validate their syntax before decoding.
+func validDiscountTimestamp(raw json.RawMessage) bool {
+	var value string
+	if json.Unmarshal(raw, &value) != nil || !discountTimestampPattern.MatchString(value) {
+		return false
+	}
+	if value[len(value)-1] != 'Z' {
+		offset := value[len(value)-6:]
+		hours, _ := strconv.Atoi(offset[1:3])
+		minutes, _ := strconv.Atoi(offset[4:6])
+		if hours > 23 || minutes > 59 {
+			return false
+		}
+	}
+	_, err := time.Parse(time.RFC3339Nano, value)
+	return err == nil
 }
 
 func writeDiscountServiceError(w http.ResponseWriter, err error) {

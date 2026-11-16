@@ -276,3 +276,30 @@ func TestDiscountUnsupportedMethodsHaveAllowAndJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscountTimestampsRequireStrictRFC3339Offsets(t *testing.T) {
+	mux := discountTestMux(discountUseCaseStub{
+		create: func(input service.CreateDiscountInput) (*model.Discount, error) {
+			return &model.Discount{DiscountID: 9, ValidFrom: input.ValidFrom}, nil
+		},
+		update: func(int64, service.UpdateDiscountInput) (*model.Discount, error) {
+			return &model.Discount{DiscountID: 9}, nil
+		},
+	})
+	for _, stamp := range []string{"2026-11-16T12:00:00+24:00", "2026-11-16T12:00:00+02:60", "2026-11-16T12:00:00,5Z", "2026-11-16T1:00:00Z", "2026-11-16T12:00:00"} {
+		body := fmt.Sprintf(`{"name":"Test","code":"TEST","discount_type":"percent","value":20,"valid_from":%q}`, stamp)
+		if w := pricingRequest(mux, "POST", "/api/discounts", body); w.Code != 400 {
+			t.Errorf("invalid timestamp %q accepted: %d", stamp, w.Code)
+		}
+		body = fmt.Sprintf(`{"valid_to":%q}`, stamp)
+		if w := pricingRequest(mux, "PATCH", "/api/discounts/9", body); w.Code != 400 {
+			t.Errorf("invalid expiry %q accepted: %d", stamp, w.Code)
+		}
+	}
+	for _, stamp := range []string{"2026-11-16T12:00:00Z", "2026-11-16T12:00:00.123456789+03:00", "2026-11-16T12:00:00-05:30"} {
+		body := fmt.Sprintf(`{"name":"Test","code":"TEST","discount_type":"percent","value":20,"valid_from":%q}`, stamp)
+		if w := pricingRequest(mux, "POST", "/api/discounts", body); w.Code != 201 {
+			t.Errorf("valid timestamp %q rejected: %d", stamp, w.Code)
+		}
+	}
+}

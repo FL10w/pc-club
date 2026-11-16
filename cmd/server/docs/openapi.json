@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "version": "1.0.0",
-    "title": "pc-club - zones, places, devices, pricing, users and finance (A02-A05, B01-B12)",
-    "description": "REST API for A02 zones, A03 computer places, A04 equipment, A05 tariffs/discounts and Developer B users, wallets, products, inventory, orders, payments and financial audit. All monetary changes are atomic and audit is mandatory. Request bodies must be one JSON object up to 1 MiB; unknown fields are rejected. Explicit null values are rejected except zones.description, nullable device fields (inventory_code, storage_gb, operating_system), and nullable discount fields (zone_id, max_discount_amount, min_duration_minutes, valid_to). User authentication is not implemented for regular routes: use a demonstration or restricted environment. Financial audit requires a separate read-only administrative Bearer token. Other Developer A endpoints and SQL-only procedures are outside this specification."
+    "title": "pc-club - sessions, reservations, availability, equipment, pricing, users and finance (A02-A09, B01-B12)",
+    "description": "REST API for A02 zones, A03 computer places, A04 equipment, A05 tariffs/discounts, A06 read-only interval availability, A07 reservations, A08 gaming session lifecycle, A09 concurrency protection and Developer B users, wallets, products, inventory, orders, payments and financial audit. All monetary changes are atomic and audit is mandatory. Request bodies must be one JSON object up to 1 MiB; unknown fields are rejected. Explicit null values are rejected except zones.description, nullable device fields (inventory_code, storage_gb, operating_system), and nullable discount fields (zone_id, max_discount_amount, min_duration_minutes, valid_to), and reservations.note. User authentication is not implemented for regular routes: use a demonstration or restricted environment. Financial audit requires a separate read-only administrative Bearer token. Other Developer A endpoints and SQL-only procedures are outside this specification."
   },
   "servers": [
     {
@@ -46,6 +46,18 @@
     {
       "name": "Discounts",
       "description": "A05: percent/fixed promotions scoped to a zone or the whole club."
+    },
+    {
+      "name": "Availability",
+      "description": "A06: read-only computer-place availability for a requested interval. Search does not reserve a place."
+    },
+    {
+      "name": "Reservations",
+      "description": "A07: pending reservations, confirmation, cancellation and terminal outcomes. These endpoints have no authentication: use only a trusted localhost/demo environment. A supplied user_id is an owner reference, not proof of identity or an audit actor."
+    },
+    {
+      "name": "Sessions",
+      "description": "A08: start, list, read and complete gaming sessions. Payment is charged once at start using existing financial logic. Public demo routes do not authenticate user_id; restrict access before deployment."
     }
   ],
   "paths": {
@@ -2733,6 +2745,815 @@
           }
         ]
       }
+    },
+    "/api/places/available": {
+      "get": {
+        "tags": [
+          "Availability"
+        ],
+        "operationId": "findAvailablePlaces",
+        "security": [],
+        "summary": "Find available places for a future interval",
+        "description": "Read-only snapshot search; no reservations or persistent place locks are created. Active zone, active place and working installed computer are required. pending/confirmed reservations and active sessions block intersecting half-open [start,end) intervals. Touching boundaries do not overlap. An active session whose planned end has passed is conservatively treated as occupying its place without an upper time bound until it is completed. Existing reservations and booking rules are not changed. Later booking/session creation must atomically recheck availability. Required timestamps, duplicate parameters, unknown query names, malformed values and a duration above 30 days return 400. This search does not reserve a place or guarantee later availability.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AvailabilityStartsAt"
+          },
+          {
+            "$ref": "#/components/parameters/AvailabilityEndsAt"
+          },
+          {
+            "$ref": "#/components/parameters/AvailabilityZoneFilter"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Snapshot of available places, ordered and paginated. A successful search is not a reservation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AvailabilityResponse"
+                },
+                "examples": {
+                  "available": {
+                    "value": {
+                      "starts_at": "2026-11-20T18:00:00Z",
+                      "ends_at": "2026-11-20T20:00:00Z",
+                      "places": [
+                        {
+                          "place_id": 5,
+                          "zone_id": 1,
+                          "zone_name": "VIP",
+                          "place_number": 3,
+                          "device_id": 10,
+                          "cpu": "Intel Core i7",
+                          "gpu": "NVIDIA RTX 4070",
+                          "ram_gb": 32
+                        }
+                      ]
+                    }
+                  },
+                  "empty": {
+                    "value": {
+                      "starts_at": "2026-11-20T18:00:00Z",
+                      "ends_at": "2026-11-20T20:00:00Z",
+                      "places": []
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "description": "Only GET and HEAD are supported.",
+            "headers": {
+              "Allow": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "GET, HEAD"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/reservations": {
+      "post": {
+        "tags": [
+          "Reservations"
+        ],
+        "operationId": "createReservation",
+        "summary": "Create pending reservation",
+        "description": "One transaction locks the active owner, then the place, checks resources and inserts through the existing reservation repository. PostgreSQL EXCLUDE USING gist prevents overlapping pending/confirmed [start,end) ranges; overlap or concurrent state conflict returns 409. Active session overlap and an overdue active session block the request. Existing reservation audit triggers run in the same transaction; no duplicate Go audit is written. A request does not authenticate user_id. A09 retries only PostgreSQL-declared aborted transactions (40P01/40001/55P03) up to three whole-operation attempts with a fresh transaction. Exhausted temporary contention returns 503 and Retry-After: 1; permanent overlap/unique/state conflicts remain 409. Failed attempts cannot leave duplicate payments, ledger entries or audit events. Claim writes explicitly use READ COMMITTED; SQL isolation guards reject fixed-snapshot claim mutations (0A000) instead of allowing a stale cross-table availability check.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "201": {
+            "description": "Created as pending.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reservation"
+                },
+                "example": {
+                  "reservation_id": 15,
+                  "user_id": 5,
+                  "place_id": 3,
+                  "starts_at": "2026-11-20T18:00:00Z",
+                  "ends_at": "2026-11-20T20:00:00Z",
+                  "status": "pending",
+                  "note": null,
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "URL of the created reservation.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "/api/reservations/15"
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/TransactionRetryable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateReservation"
+              },
+              "example": {
+                "user_id": 5,
+                "place_id": 3,
+                "starts_at": "2026-11-20T18:00:00Z",
+                "ends_at": "2026-11-20T20:00:00Z",
+                "note": null
+              }
+            }
+          },
+          "description": "One object up to 1 MiB; unknown fields and null mandatory fields are rejected."
+        }
+      },
+      "get": {
+        "tags": [
+          "Reservations"
+        ],
+        "operationId": "listReservations",
+        "summary": "List reservations",
+        "description": "Stable reservation_id ASC order with optional owner/place/status filters. All five statuses are included by default; cancelled records remain stored. Each parameter may occur once; unknown, empty, malformed or duplicate filters return 400. No authentication/owner filtering is inferred from user_id.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Page in reservation_id ASC order; empty results are [].",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Reservation"
+                  }
+                },
+                "example": [
+                  {
+                    "reservation_id": 15,
+                    "user_id": 5,
+                    "place_id": 3,
+                    "starts_at": "2026-11-20T18:00:00Z",
+                    "ends_at": "2026-11-20T20:00:00Z",
+                    "status": "pending",
+                    "note": null,
+                    "created_at": "2026-11-16T12:00:00Z",
+                    "updated_at": "2026-11-16T12:00:00Z"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          },
+          {
+            "$ref": "#/components/parameters/ReservationUserFilter"
+          },
+          {
+            "$ref": "#/components/parameters/ReservationPlaceFilter"
+          },
+          {
+            "$ref": "#/components/parameters/ReservationStatusFilter"
+          }
+        ]
+      }
+    },
+    "/api/reservations/{id}": {
+      "get": {
+        "tags": [
+          "Reservations"
+        ],
+        "operationId": "getReservation",
+        "summary": "Get reservation",
+        "description": "Returns a stored reservation by positive ID, including terminal statuses. This endpoint does not implement authorization.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Current stored reservation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reservation"
+                },
+                "example": {
+                  "reservation_id": 15,
+                  "user_id": 5,
+                  "place_id": 3,
+                  "starts_at": "2026-11-20T18:00:00Z",
+                  "ends_at": "2026-11-20T20:00:00Z",
+                  "status": "pending",
+                  "note": null,
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Reservations"
+        ],
+        "operationId": "updateReservation",
+        "summary": "Edit open reservation or record outcome",
+        "description": "One transaction reads the reservation, locks its owner, old/target places in ascending order, then the reservation and rechecks stale installation/owner state and session linkage. Only pending/confirmed reservations may be edited. Note-only edits do not reschedule the interval. Moving/rescheduling requires an unstarted original booking and a valid future interval. EXCLUDE protects concurrent updates and ignores the current row. completed/no_show are separate single-field outcomes with time guards. Confirm/cancel are separate actions. A terminal reservation or any session-linked reservation returns 409. A09 retries only PostgreSQL-declared aborted transactions (40P01/40001/55P03) up to three whole-operation attempts with a fresh transaction. Exhausted temporary contention returns 503 and Retry-After: 1; permanent overlap/unique/state conflicts remain 409. Failed attempts cannot leave duplicate payments, ledger entries or audit events. Claim writes explicitly use READ COMMITTED; SQL isolation guards reject fixed-snapshot claim mutations (0A000) instead of allowing a stale cross-table availability check.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Current stored reservation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reservation"
+                },
+                "example": {
+                  "reservation_id": 15,
+                  "user_id": 5,
+                  "place_id": 3,
+                  "starts_at": "2026-11-20T18:00:00Z",
+                  "ends_at": "2026-11-20T20:00:00Z",
+                  "status": "pending",
+                  "note": null,
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/TransactionRetryable"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateReservation"
+              },
+              "examples": {
+                "reschedule": {
+                  "value": {
+                    "place_id": 4,
+                    "starts_at": "2026-11-20T19:00:00Z",
+                    "ends_at": "2026-11-20T21:00:00Z"
+                  }
+                },
+                "clearNote": {
+                  "value": {
+                    "note": null
+                  }
+                },
+                "noShow": {
+                  "value": {
+                    "status": "no_show"
+                  }
+                },
+                "completed": {
+                  "value": {
+                    "status": "completed"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reservations/{id}/confirm": {
+      "post": {
+        "tags": [
+          "Reservations"
+        ],
+        "operationId": "confirmReservation",
+        "summary": "Confirm pending reservation",
+        "description": "Before starts_at, pending becomes confirmed after activity/availability checks in the same transaction. A repeated confirmed request returns 200 without another UPDATE or audit row, unless a session already references it. Other terminal states, any session link or invalid timing return 409. Owner activity is required. A09 retries only PostgreSQL-declared aborted transactions (40P01/40001/55P03) up to three whole-operation attempts with a fresh transaction. Exhausted temporary contention returns 503 and Retry-After: 1; permanent overlap/unique/state conflicts remain 409. Failed attempts cannot leave duplicate payments, ledger entries or audit events. Claim writes explicitly use READ COMMITTED; SQL isolation guards reject fixed-snapshot claim mutations (0A000) instead of allowing a stale cross-table availability check.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Current stored reservation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reservation"
+                },
+                "example": {
+                  "reservation_id": 15,
+                  "user_id": 5,
+                  "place_id": 3,
+                  "starts_at": "2026-11-20T18:00:00Z",
+                  "ends_at": "2026-11-20T20:00:00Z",
+                  "status": "confirmed",
+                  "note": null,
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/TransactionRetryable"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "description": "No body or an empty JSON object; extra fields, null/scalar JSON and multiple values are rejected.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReservationAction"
+              },
+              "example": {}
+            }
+          }
+        }
+      }
+    },
+    "/api/reservations/{id}/cancel": {
+      "post": {
+        "tags": [
+          "Reservations"
+        ],
+        "operationId": "cancelReservation",
+        "summary": "Cancel reservation",
+        "description": "pending/confirmed becomes cancelled without deleting the record. An already cancelled reservation returns 200 without another UPDATE/audit row, provided it is not session-linked. Cancellation remains available for a blocked owner or inactive resources to release unused bookings. completed/no_show and any session-linked reservation return 409. Sessions, payments and places are not deleted. A09 retries only PostgreSQL-declared aborted transactions (40P01/40001/55P03) up to three whole-operation attempts with a fresh transaction. Exhausted temporary contention returns 503 and Retry-After: 1; permanent overlap/unique/state conflicts remain 409. Failed attempts cannot leave duplicate payments, ledger entries or audit events. Claim writes explicitly use READ COMMITTED; SQL isolation guards reject fixed-snapshot claim mutations (0A000) instead of allowing a stale cross-table availability check.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Current stored reservation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reservation"
+                },
+                "example": {
+                  "reservation_id": 15,
+                  "user_id": 5,
+                  "place_id": 3,
+                  "starts_at": "2026-11-20T18:00:00Z",
+                  "ends_at": "2026-11-20T20:00:00Z",
+                  "status": "cancelled",
+                  "note": null,
+                  "created_at": "2026-11-16T12:00:00Z",
+                  "updated_at": "2026-11-16T12:00:00Z"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/TransactionRetryable"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "description": "No body or an empty JSON object; extra fields, null/scalar JSON and multiple values are rejected.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReservationAction"
+              },
+              "example": {}
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions": {
+      "post": {
+        "tags": [
+          "Sessions"
+        ],
+        "operationId": "startSession",
+        "summary": "Start and pay for a gaming session",
+        "description": "Uses the existing StartSession financial transaction. Validates active user, zone, place, working computer, tariff and discount. Locks the user, place and optional reservation, then pricing records; PostgreSQL partial unique indexes prevent two active sessions per user/place. pending/confirmed reservations block overlapping walk-ins; reservation_id must match owner, place, status and cover the entire actual interval. A linked reservation remains pending/confirmed while the session is active. Session, succeeded payment, optional negative wallet ledger entry and mandatory audit commit together. Cash/card do not debit the wallet. A zero total records method=free automatically. Prices are immutable historical snapshots. A conflicting repeat while the session is active returns 409 and cannot charge twice; this endpoint has no idempotency key, so a request after completion starts a new session. User IDs are not authentication. A09 retries only PostgreSQL-declared aborted transactions (40P01/40001/55P03) up to three whole-operation attempts with a fresh transaction. Exhausted temporary contention returns 503 and Retry-After: 1; permanent overlap/unique/state conflicts remain 409. Failed attempts cannot leave duplicate payments, ledger entries or audit events. Claim writes explicitly use READ COMMITTED; SQL isolation guards reject fixed-snapshot claim mutations (0A000) instead of allowing a stale cross-table availability check.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Created, paid and audited atomically. Existing 200 response is preserved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStarted"
+                },
+                "example": {
+                  "session_id": 17
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "URL of the created session.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "/api/sessions/17"
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/TransactionRetryable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartSession"
+              },
+              "examples": {
+                "walkIn": {
+                  "summary": "Pay from wallet",
+                  "value": {
+                    "user_id": 5,
+                    "place_id": 1,
+                    "tariff_id": 2,
+                    "duration_minutes": 60,
+                    "payment_method": "balance"
+                  }
+                },
+                "reservation": {
+                  "summary": "Use a current reservation",
+                  "value": {
+                    "user_id": 5,
+                    "place_id": 1,
+                    "tariff_id": 2,
+                    "duration_minutes": 60,
+                    "payment_method": "card",
+                    "reservation_id": 12
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Sessions"
+        ],
+        "operationId": "listSessions",
+        "summary": "List gaming sessions",
+        "description": "Read-only page ordered by started_at DESC, session_id DESC. Optional filters are combined with AND. Returns [] for no matches, including valid absent filter IDs. Each parameter may occur once; unknown, empty, malformed or duplicate filters return 400. No owner authorization is inferred from user_id.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Page of immutable price snapshots and current lifecycle states; empty results are [].",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Session"
+                  }
+                },
+                "example": [
+                  {
+                    "session_id": 17,
+                    "user_id": 5,
+                    "place_id": 1,
+                    "tariff_id": 2,
+                    "reservation_id": null,
+                    "discount_id": null,
+                    "duration_minutes": 60,
+                    "started_at": "2026-11-17T12:00:00Z",
+                    "planned_end_at": "2026-11-17T13:00:00Z",
+                    "ended_at": null,
+                    "base_price": 150,
+                    "discount_amount": 0,
+                    "total_price": 150,
+                    "status": "active",
+                    "created_at": "2026-11-17T12:00:00Z",
+                    "updated_at": "2026-11-17T12:00:00Z"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          },
+          {
+            "$ref": "#/components/parameters/SessionUserFilter"
+          },
+          {
+            "$ref": "#/components/parameters/SessionPlaceFilter"
+          },
+          {
+            "$ref": "#/components/parameters/SessionTariffFilter"
+          },
+          {
+            "$ref": "#/components/parameters/SessionReservationFilter"
+          },
+          {
+            "$ref": "#/components/parameters/SessionStatusFilter"
+          }
+        ]
+      }
+    },
+    "/api/sessions/{id}": {
+      "get": {
+        "tags": [
+          "Sessions"
+        ],
+        "operationId": "getSession",
+        "summary": "Get a gaming session",
+        "description": "Read-only session details with price snapshots and nullable reservation/discount IDs and timestamps. Does not change balance, payments, ledger or audit. Public demo access must be restricted before real deployment.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Session details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                },
+                "example": {
+                  "session_id": 17,
+                  "user_id": 5,
+                  "place_id": 1,
+                  "tariff_id": 2,
+                  "reservation_id": null,
+                  "discount_id": null,
+                  "duration_minutes": 60,
+                  "started_at": "2026-11-17T12:00:00Z",
+                  "planned_end_at": "2026-11-17T13:00:00Z",
+                  "ended_at": null,
+                  "base_price": 150,
+                  "discount_amount": 0,
+                  "total_price": 150,
+                  "status": "active",
+                  "created_at": "2026-11-17T12:00:00Z",
+                  "updated_at": "2026-11-17T12:00:00Z"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ]
+      }
+    },
+    "/api/sessions/{id}/complete": {
+      "post": {
+        "tags": [
+          "Sessions"
+        ],
+        "operationId": "completeSession",
+        "summary": "Complete a gaming session",
+        "description": "Atomically changes active to completed and stores ended_at, releasing the active-place/user unique-index slots. The linked reservation becomes completed only with actual session completion, including early completion. No price recalculation, second payment, wallet debit, refund or deletion occurs. Repeating completion of an already completed session returns 200 without another UPDATE or audit event; cancelled sessions or concurrent state conflicts return 409. Missing session returns 404. Mandatory audit failure rolls back completion and reservation synchronization together. A09 retries only PostgreSQL-declared aborted transactions (40P01/40001/55P03) up to three whole-operation attempts with a fresh transaction. Exhausted temporary contention returns 503 and Retry-After: 1; permanent overlap/unique/state conflicts remain 409. Failed attempts cannot leave duplicate payments, ledger entries or audit events. Claim writes explicitly use READ COMMITTED; SQL isolation guards reject fixed-snapshot claim mutations (0A000) instead of allowing a stale cross-table availability check.",
+        "security": [],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "200": {
+            "description": "Completed now or already completed; no second financial operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionCompleted"
+                },
+                "example": {
+                  "status": "completed"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/TransactionRetryable"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "description": "Omit the body or send {}. Unknown fields and other JSON values are rejected.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteSessionRequest"
+              },
+              "example": {}
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4408,6 +5229,476 @@
           }
         },
         "minProperties": 1
+      },
+      "AvailablePlace": {
+        "type": "object",
+        "required": [
+          "place_id",
+          "zone_id",
+          "zone_name",
+          "place_number",
+          "device_id",
+          "cpu",
+          "gpu",
+          "ram_gb"
+        ],
+        "properties": {
+          "place_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "zone_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "zone_name": {
+            "type": "string"
+          },
+          "place_number": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "device_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "cpu": {
+            "type": "string"
+          },
+          "gpu": {
+            "type": "string"
+          },
+          "ram_gb": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32767
+          }
+        }
+      },
+      "AvailabilityResponse": {
+        "type": "object",
+        "required": [
+          "starts_at",
+          "ends_at",
+          "places"
+        ],
+        "properties": {
+          "starts_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Validated start normalized to UTC at PostgreSQL microsecond precision."
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Validated end normalized to UTC at PostgreSQL microsecond precision."
+          },
+          "places": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AvailablePlace"
+            },
+            "description": "Available places in place_id ASC order; [] when no place matches."
+          }
+        }
+      },
+      "ReservationStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "confirmed",
+          "cancelled",
+          "completed",
+          "no_show"
+        ],
+        "description": "pending/confirmed reserve the interval; cancelled/completed/no_show are terminal and do not block availability."
+      },
+      "Reservation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reservation_id",
+          "user_id",
+          "place_id",
+          "starts_at",
+          "ends_at",
+          "status",
+          "note",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "reservation_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Reservation identifier."
+          },
+          "user_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Reservation owner, not an authenticated caller or audit actor."
+          },
+          "place_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Physical computer place."
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Start normalized to UTC microsecond precision; the interval is [starts_at, ends_at)."
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Exclusive end of the reserved interval."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReservationStatus"
+          },
+          "note": {
+            "type": "string",
+            "nullable": true,
+            "description": "Optional note. Empty string is a value; null means no note. Text must be valid UTF-8 without NUL."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Creation timestamp."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Timestamp maintained by the existing PostgreSQL trigger.",
+            "nullable": true
+          }
+        }
+      },
+      "CreateReservation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "user_id",
+          "place_id",
+          "starts_at",
+          "ends_at"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Reservation owner, not an authenticated caller or audit actor."
+          },
+          "place_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Physical computer place."
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Start normalized to UTC microsecond precision; the interval is [starts_at, ends_at)."
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Exclusive end of the reserved interval."
+          },
+          "note": {
+            "type": "string",
+            "nullable": true,
+            "description": "Optional note. Empty string is a value; null means no note. Text must be valid UTF-8 without NUL."
+          }
+        },
+        "description": "Creates pending explicitly; status cannot be supplied. Both times must use RFC3339 with a valid zone; start must not be past and end must follow start, up to 30 days. User, zone and place must be active with a working computer. Only note may be null."
+      },
+      "UpdateReservation": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "place_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Physical computer place."
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Start normalized to UTC microsecond precision; the interval is [starts_at, ends_at)."
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Exclusive end of the reserved interval."
+          },
+          "note": {
+            "type": "string",
+            "nullable": true,
+            "description": "Optional note. Empty string is a value; null means no note. Text must be valid UTF-8 without NUL."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "no_show"
+            ],
+            "description": "Outcome only, with no other fields. completed requires confirmed and ends_at <= now; no_show requires pending/confirmed and starts_at <= now. Any session reference prohibits both."
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "status"
+            ],
+            "maxProperties": 1
+          },
+          {
+            "not": {
+              "required": [
+                "status"
+              ]
+            }
+          }
+        ],
+        "description": "Omitted fields are preserved and explicit note:null clears the note. Open reservations can be edited; an actual place/time change is prohibited after the original start. Terminal reservations and any reservation referenced by a session cannot be changed. A status request must be the only field and may only complete an elapsed confirmed reservation or mark a started pending/confirmed reservation no_show. Confirm/cancel use dedicated endpoints."
+      },
+      "ReservationAction": {
+        "type": "object",
+        "additionalProperties": false,
+        "maxProperties": 0,
+        "description": "Optional empty object. No parameters or actor identity are accepted."
+      },
+      "SessionStatus": {
+        "type": "string",
+        "enum": [
+          "active",
+          "completed",
+          "cancelled"
+        ],
+        "description": "Persisted session state. This API starts active sessions and completes them; it does not expose cancellation or financial refunds."
+      },
+      "Session": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "session_id",
+          "user_id",
+          "place_id",
+          "tariff_id",
+          "reservation_id",
+          "discount_id",
+          "duration_minutes",
+          "started_at",
+          "planned_end_at",
+          "ended_at",
+          "base_price",
+          "discount_amount",
+          "total_price",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "session_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Session identifier."
+          },
+          "user_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Session owner; not proof of the caller identity."
+          },
+          "place_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Physical computer place."
+          },
+          "tariff_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Tariff used for this session."
+          },
+          "reservation_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Linked reservation, or null for a walk-in session.",
+            "nullable": true
+          },
+          "discount_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Applied discount, or null.",
+            "nullable": true
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Duration copied from the selected tariff."
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Actual start, normalized to UTC microsecond precision."
+          },
+          "planned_end_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Scheduled end; an overdue active session still occupies the place until completed."
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Actual completion time; null while active.",
+            "nullable": true
+          },
+          "base_price": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0,
+            "maximum": 9999999999.99,
+            "multipleOf": 0.01,
+            "description": "Tariff price snapshot at startup; never recomputed on completion."
+          },
+          "discount_amount": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0,
+            "maximum": 9999999999.99,
+            "multipleOf": 0.01,
+            "description": "Applied discount snapshot, using existing integer-cent rounding."
+          },
+          "total_price": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0,
+            "maximum": 9999999999.99,
+            "multipleOf": 0.01,
+            "description": "Final price snapshot: base_price minus discount_amount. Payment is recorded at startup."
+          },
+          "status": {
+            "$ref": "#/components/schemas/SessionStatus"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Creation timestamp."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Last update timestamp maintained by PostgreSQL.",
+            "nullable": true
+          }
+        }
+      },
+      "StartSession": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "user_id",
+          "place_id",
+          "tariff_id",
+          "duration_minutes",
+          "payment_method"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Active user who owns the session. Not an authenticated caller."
+          },
+          "place_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Active place in an active zone with a working installed computer."
+          },
+          "tariff_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Active tariff for the same zone."
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 153722867,
+            "description": "Must equal the selected tariff duration_minutes and fit Go time.Duration in minutes."
+          },
+          "discount_code": {
+            "type": "string",
+            "description": "Optional applicable discount code. Empty string applies no discount."
+          },
+          "payment_method": {
+            "type": "string",
+            "enum": [
+              "cash",
+              "card",
+              "balance"
+            ],
+            "description": "For a zero total, the server records method=free automatically. Do not submit free."
+          },
+          "reservation_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Optional pending/confirmed reservation owned by user_id for this place. The whole actual session interval must fit inside it. Omit for a walk-in session; null is rejected."
+          }
+        }
+      },
+      "SessionStarted": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "session_id"
+        ],
+        "properties": {
+          "session_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Created and paid session identifier. Existing POST response is preserved."
+          }
+        }
+      },
+      "CompleteSessionRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "maxProperties": 0,
+        "description": "Optional empty object; an entirely empty request body is also accepted."
+      },
+      "SessionCompleted": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed"
+            ]
+          }
+        }
       }
     },
     "parameters": {
@@ -4535,6 +5826,128 @@
           "$ref": "#/components/schemas/DiscountType"
         },
         "description": "Optional percent or fixed, specified once."
+      },
+      "AvailabilityStartsAt": {
+        "name": "starts_at",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "example": "2026-11-20T18:00:00Z",
+        "description": "Exactly one strict RFC3339 timestamp with an explicit time zone. Start must not be in the past. Encode a plus offset as %2B in a URL, or use Z."
+      },
+      "AvailabilityEndsAt": {
+        "name": "ends_at",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "example": "2026-11-20T20:00:00Z",
+        "description": "Exactly one strict RFC3339 timestamp with an explicit time zone. Must be later than starts_at; maximum duration is 30 days. End is exclusive."
+      },
+      "AvailabilityZoneFilter": {
+        "name": "zone_id",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "description": "Optional existing positive zone ID, specified once. A missing zone returns 404; an existing inactive zone returns 200 with places:[]."
+      },
+      "ReservationUserFilter": {
+        "name": "user_id",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        },
+        "description": "Optional owner filter; a valid absent ID gives an empty page. Supply once."
+      },
+      "ReservationPlaceFilter": {
+        "name": "place_id",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        },
+        "description": "Optional place filter; a valid absent ID gives an empty page. Supply once."
+      },
+      "ReservationStatusFilter": {
+        "name": "status",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "$ref": "#/components/schemas/ReservationStatus"
+        },
+        "description": "One exact status, supplied once. No status is excluded by default."
+      },
+      "SessionUserFilter": {
+        "name": "user_id",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "description": "Optional positive identifier, supplied once."
+        },
+        "description": "Filter by user_id. A valid absent ID gives an empty page; does not authenticate or authorize access."
+      },
+      "SessionPlaceFilter": {
+        "name": "place_id",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "description": "Optional positive identifier, supplied once."
+        },
+        "description": "Filter by place_id. A valid absent ID gives an empty page; does not authenticate or authorize access."
+      },
+      "SessionTariffFilter": {
+        "name": "tariff_id",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "description": "Optional positive identifier, supplied once."
+        },
+        "description": "Filter by tariff_id. A valid absent ID gives an empty page; does not authenticate or authorize access."
+      },
+      "SessionReservationFilter": {
+        "name": "reservation_id",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "description": "Optional positive identifier, supplied once."
+        },
+        "description": "Filter by reservation_id. A valid absent ID gives an empty page; does not authenticate or authorize access."
+      },
+      "SessionStatusFilter": {
+        "name": "status",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "$ref": "#/components/schemas/SessionStatus"
+        },
+        "description": "One exact status. All statuses are returned when omitted."
       }
     },
     "responses": {
@@ -4644,6 +6057,29 @@
           }
         },
         "description": "Internal error. SQL, connection details and secrets are not exposed."
+      },
+      "TransactionRetryable": {
+        "description": "Temporary PostgreSQL transaction contention remains after three whole-operation attempts. The failed attempts have been rolled back. Unlike an overlap or uniqueness conflict (409), this condition may be retried later. No ambiguous network/commit outcome is automatically retried.",
+        "headers": {
+          "Retry-After": {
+            "description": "Recommended delay in seconds before a new client request.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "example": 1
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "временный конфликт транзакций, повторите запрос"
+            }
+          }
+        }
       }
     },
     "securitySchemes": {

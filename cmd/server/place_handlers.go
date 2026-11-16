@@ -55,7 +55,13 @@ func registerPlaceRoutes(mux *http.ServeMux, container *di.Container) {
 	mux.HandleFunc("PATCH /api/places/{id}", h.update)
 	mux.HandleFunc("DELETE /api/places/{id}", h.delete)
 	mux.HandleFunc("/api/places", userMethodNotAllowed("GET, HEAD, POST"))
-	mux.HandleFunc("/api/places/{id}", userMethodNotAllowed("DELETE, GET, HEAD, PATCH"))
+	mux.HandleFunc("/api/places/{id}", func(w http.ResponseWriter, r *http.Request) {
+		allow := "DELETE, GET, HEAD, PATCH"
+		if r.PathValue("id") == "available" {
+			allow = "GET, HEAD"
+		}
+		userMethodNotAllowed(allow)(w, r)
+	})
 }
 
 func (h placeHandlers) create(w http.ResponseWriter, r *http.Request) {
@@ -147,6 +153,12 @@ func (h placeHandlers) delete(w http.ResponseWriter, r *http.Request) {
 }
 
 func placeIDFromRequest(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	// The static A06 search path is GET/HEAD-only. Other methods can reach
+	// these wildcard CRUD routes, but must not be interpreted as a numeric ID.
+	if r.PathValue("id") == "available" {
+		userMethodNotAllowed("GET, HEAD")(w, r)
+		return 0, false
+	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeUserJSONError(w, http.StatusBadRequest, "place id must be a positive integer")

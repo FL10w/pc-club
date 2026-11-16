@@ -7,3 +7,7 @@
 \ir b11_financial_audit.sql
 \ir b12_performance.sql
 \ir a05_pricing_locks.sql
+\ir a06_availability.sql
+\ir a07_reservations.sql
+\ir a08_sessions.sql
+\ir a09_concurrency.sql

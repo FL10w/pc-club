@@ -31,7 +31,7 @@ func TestSwaggerBrowserSmoke(t *testing.T) {
 		"--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
 		"--disable-extensions", "--disable-background-networking",
 		"--user-data-dir="+t.TempDir(), "--dump-dom", "--virtual-time-budget=15000",
-		server.URL+"/swagger/#/Tariffs/createTariff")
+		server.URL+"/swagger/#/Sessions/startSession")
 	dom, err := cmd.Output()
 	if ctx.Err() != nil {
 		t.Fatalf("headless browser timed out: %v", ctx.Err())
@@ -52,7 +52,8 @@ func TestSwaggerBrowserSmoke(t *testing.T) {
 	if len(operations) != expectedOperations || !strings.Contains(string(dom), "Try it out") ||
 		!strings.Contains(string(dom), "/api/zones") || !strings.Contains(string(dom), "/api/places") ||
 		!strings.Contains(string(dom), "/api/devices") || !strings.Contains(string(dom), "/api/tariffs") ||
-		!strings.Contains(string(dom), "/api/discounts") {
+		!strings.Contains(string(dom), "/api/discounts") || !strings.Contains(string(dom), "/api/places/available") ||
+		!strings.Contains(string(dom), "/api/reservations") || !strings.Contains(string(dom), "/api/sessions/{id}/complete") {
 		t.Fatalf("Swagger UI did not render all operations/Try it out: operations=%d, DOM bytes=%d", len(operations), len(dom))
 	}
 	if strings.Contains(string(dom), "Failed to load API definition") || strings.Contains(string(dom), "Unable to render this definition") {
