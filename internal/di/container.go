@@ -63,6 +63,10 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 		pool.Close()
 		return nil, fmt.Errorf("financial audit is not ready: %w", err)
 	}
+	if err := auditRepo.VerifyReservationAudit(ctx, db); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("reservation audit is not ready: %w", err)
+	}
 
 	return &Container{
 		Config:              cfg,

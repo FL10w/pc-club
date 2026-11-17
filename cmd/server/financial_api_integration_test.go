@@ -71,7 +71,7 @@ func financialHTTPFixture(t *testing.T) (*di.Container, *httptest.Server) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	for _, script := range []string{"create_comp_club.sql", "b10_routines.sql", "b10_integrity.sql", "b11_financial_audit.sql", "b12_performance.sql", "a05_pricing_locks.sql", "a06_availability.sql", "a07_reservations.sql", "a08_sessions.sql", "a09_concurrency.sql"} {
+	for _, script := range []string{"create_comp_club.sql", "b10_routines.sql", "b10_integrity.sql", "b11_financial_audit.sql", "b12_performance.sql", "a05_pricing_locks.sql", "a06_availability.sql", "a07_reservations.sql", "a08_sessions.sql", "a09_concurrency.sql", "a10_reservation_audit.sql", "a11_performance.sql"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "SQL_Scripts", script))
 		if err != nil {
 			t.Fatal(err)

@@ -11,3 +11,5 @@
 \ir a07_reservations.sql
 \ir a08_sessions.sql
 \ir a09_concurrency.sql
+\ir a10_reservation_audit.sql
+\ir a11_performance.sql

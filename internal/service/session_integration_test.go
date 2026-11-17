@@ -96,7 +96,7 @@ func newSessionPGFixture(t *testing.T, price, initialBalance string) *sessionPGF
 	if _, err := pool.Exec(ctx, string(schema), pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("load schema into isolated database: %v", err)
 	}
-	for _, name := range []string{"b10_routines.sql", "b10_integrity.sql", "b11_financial_audit.sql", "b12_performance.sql", "a05_pricing_locks.sql", "a06_availability.sql", "a07_reservations.sql", "a08_sessions.sql", "a09_concurrency.sql"} {
+	for _, name := range []string{"b10_routines.sql", "b10_integrity.sql", "b11_financial_audit.sql", "b12_performance.sql", "a05_pricing_locks.sql", "a06_availability.sql", "a07_reservations.sql", "a08_sessions.sql", "a09_concurrency.sql", "a10_reservation_audit.sql", "a11_performance.sql"} {
 		script, err := os.ReadFile(filepath.Join("..", "..", "SQL_Scripts", name))
 		if err != nil {
 			t.Fatal(err)

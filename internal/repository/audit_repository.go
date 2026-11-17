@@ -13,6 +13,7 @@ type AuditRepository interface {
 	Log(ctx context.Context, db database.DB, log *model.AuditLog) error
 	ListFinancial(ctx context.Context, db database.DB, entity string, limit, offset int) ([]model.AuditLog, error)
 	VerifyFinancialAudit(ctx context.Context, db database.DB) error
+	VerifyReservationAudit(ctx context.Context, db database.DB) error
 }
 
 const auditReadiness = `
@@ -42,6 +43,20 @@ const auditListFinancial = `
 	LIMIT $2 OFFSET $3
 `
 
+const reservationAuditReadiness = `
+	SELECT COUNT(*) = 1
+	FROM pg_catalog.pg_trigger t
+	JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+	JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+	JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid AND p.pronamespace=n.oid
+	WHERE n.nspname='public' AND c.relname='reservations'
+	  AND t.tgname='trg_audit_reservations' AND NOT t.tgisinternal
+	  AND t.tgenabled IN ('O','A') AND t.tgtype=29
+	  AND t.tgqual IS NULL AND t.tgattr::text=''
+	  AND p.proname='write_audit_log' AND t.tgnargs=1
+	  AND t.tgargs=convert_to('reservation_id','UTF8') || decode('00','hex')
+`
+
 const auditInsert = `
 	INSERT INTO audit_log (entity_name, entity_id, operation, old_data, new_data, actor_user_id, changed_at)
 	VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -62,6 +77,20 @@ func (r *pgAuditRepository) VerifyFinancialAudit(ctx context.Context, db databas
 	}
 	if !ready {
 		return errors.New("financial audit triggers are missing or disabled; apply SQL_Scripts/b11_financial_audit.sql")
+	}
+	return nil
+}
+
+// VerifyReservationAudit prevents silently accepting booking writes when their
+// mandatory row audit trigger is missing, disabled or bound to the wrong key.
+// The existing financial readiness check verifies the common history guards.
+func (r *pgAuditRepository) VerifyReservationAudit(ctx context.Context, db database.DB) error {
+	var ready bool
+	if err := db.QueryRow(ctx, reservationAuditReadiness).Scan(&ready); err != nil {
+		return err
+	}
+	if !ready {
+		return errors.New("reservation audit trigger is missing, disabled or incorrectly configured; apply SQL_Scripts/upgrade.sql")
 	}
 	return nil
 }
