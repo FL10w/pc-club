@@ -1,0 +1,3 @@
+sku,name,category,price,stock_quantity
+IMPORT-WATER,Drinking water,Drinks,50.00,100
+IMPORT-SNACK,Snack,Snacks,120.50,50

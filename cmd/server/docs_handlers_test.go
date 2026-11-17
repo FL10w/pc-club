@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"myproject/internal/model"
 )
 
 func docsTestDocument(t *testing.T) map[string]any {
@@ -81,7 +83,7 @@ func TestOpenAPICoversAllRegisteredCRUDAndFinancialRoutesAndResolvesReferences(t
 	}
 	paths := doc["paths"].(map[string]any)
 	registered := make(map[string]bool)
-	for _, filename := range []string{"user_handlers.go", "product_handlers.go", "order_handlers.go", "audit_handlers.go", "zone_handlers.go", "place_handlers.go", "device_handlers.go", "tariff_handlers.go", "discount_handlers.go", "availability_handlers.go", "reservation_handlers.go", "session_handlers.go"} {
+	for _, filename := range []string{"user_handlers.go", "product_handlers.go", "order_handlers.go", "audit_handlers.go", "zone_handlers.go", "place_handlers.go", "device_handlers.go", "tariff_handlers.go", "discount_handlers.go", "availability_handlers.go", "reservation_handlers.go", "session_handlers.go", "report_handlers.go"} {
 		file, err := parser.ParseFile(token.NewFileSet(), filename, nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -200,6 +202,9 @@ func TestOpenAPIResponseFieldsMatchPublicDTOsAndMoneyRules(t *testing.T) {
 		{"AvailablePlace", availablePlaceResponse{}},
 		{"Reservation", reservationResponse{}},
 		{"Session", sessionResponse{}},
+		{"ZoneUtilization", model.ZoneUtilizationRow{}},
+		{"ReservationTrend", model.ReservationTrendRow{}},
+		{"TariffUsage", model.TariffUsageRow{}},
 	} {
 		properties := schemas[tc.schema].(map[string]any)["properties"].(map[string]any)
 		data, err := json.Marshal(tc.value)
@@ -240,6 +245,40 @@ func TestOpenAPIResponseFieldsMatchPublicDTOsAndMoneyRules(t *testing.T) {
 	password := schemas["CreateUser"].(map[string]any)["properties"].(map[string]any)["password"].(map[string]any)
 	if password["writeOnly"] != true {
 		t.Fatal("password must be writeOnly")
+	}
+}
+
+func TestOpenAPIReportsDescribeReadOnlyIntervalsAndUndefinedRatios(t *testing.T) {
+	doc := docsTestDocument(t)
+	paths := doc["paths"].(map[string]any)
+	components := doc["components"].(map[string]any)
+	parameters := components["parameters"].(map[string]any)
+	for _, name := range []string{"ReportFrom", "ReportTo"} {
+		p := parameters[name].(map[string]any)
+		if p["required"] != true || p["in"] != "query" || p["schema"].(map[string]any)["format"] != "date-time" {
+			t.Fatalf("report boundary undocumented: %s", name)
+		}
+	}
+	for _, tc := range []struct{ path, schema string }{{"zone-utilization", "ZoneUtilization"}, {"reservation-trends", "ReservationTrend"}, {"tariff-usage", "TariffUsage"}} {
+		item := paths["/api/reports/"+tc.path].(map[string]any)
+		if len(item) != 1 || item["get"] == nil {
+			t.Fatalf("report must expose only GET: %s", tc.path)
+		}
+		op := item["get"].(map[string]any)
+		if op["requestBody"] != nil || len(op["parameters"].([]any)) != 4 {
+			t.Fatalf("unexpected report input contract: %s", tc.path)
+		}
+		schema := op["responses"].(map[string]any)["200"].(map[string]any)["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
+		if schema["type"] != "array" || schema["items"].(map[string]any)["$ref"] != "#/components/schemas/"+tc.schema {
+			t.Fatalf("report row contract: %s", tc.path)
+		}
+	}
+	schemas := components["schemas"].(map[string]any)
+	for _, tc := range []struct{ schema, field string }{{"ZoneUtilization", "utilization_percent"}, {"ReservationTrend", "previous_day_total"}, {"ReservationTrend", "day_change"}, {"ReservationTrend", "average_lead_minutes"}, {"TariffUsage", "average_booked_minutes"}, {"TariffUsage", "share_percent"}} {
+		property := schemas[tc.schema].(map[string]any)["properties"].(map[string]any)[tc.field].(map[string]any)
+		if property["nullable"] != true {
+			t.Fatalf("undefined report value must allow null: %s.%s", tc.schema, tc.field)
+		}
 	}
 }
 

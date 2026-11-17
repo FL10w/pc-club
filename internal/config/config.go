@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -18,7 +20,7 @@ type Config struct {
 // MustLoad loads configuration from environment variables and panics on error.
 func MustLoad() *Config {
 	c := &Config{
-		PostgresURL:    getEnv("POSTGRES_URL", "postgres://user:password@localhost:5432/pcclub?sslmode=disable"),
+		PostgresURL:    postgresURL(),
 		BcryptCost:     mustInt("BCRYPT_COST", 10),
 		ServerAddr:     getEnv("SERVER_ADDR", ":8080"),
 		AuditReadToken: os.Getenv("AUDIT_READ_TOKEN"),
@@ -27,6 +29,24 @@ func MustLoad() *Config {
 		panic("AUDIT_READ_TOKEN must contain at least 32 printable ASCII characters without whitespace")
 	}
 	return c
+}
+
+// An explicit URL keeps existing deployments compatible. Separate PG* variables
+// support Compose secrets without interpolating an unescaped password into a URI.
+func postgresURL() string {
+	if value := os.Getenv("POSTGRES_URL"); value != "" {
+		return value
+	}
+	databaseURL := url.URL{Scheme: "postgres", Host: net.JoinHostPort(getEnv("PGHOST", "localhost"), getEnv("PGPORT", "5432")), Path: "/" + getEnv("PGDATABASE", "pcclub")}
+	user := getEnv("PGUSER", "pcclub_app")
+	if password, present := os.LookupEnv("PGPASSWORD"); present {
+		databaseURL.User = url.UserPassword(user, password)
+	} else {
+		databaseURL.User = url.User(user)
+	}
+	query := url.Values{"sslmode": {getEnv("PGSSLMODE", "disable")}}
+	databaseURL.RawQuery = query.Encode()
+	return databaseURL.String()
 }
 
 func getEnv(key, defaultValue string) string {

@@ -1,0 +1,65 @@
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: pcclub
+      POSTGRES_USER: pcclub_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Set APP_DB_PASSWORD in .env}
+      COURSE_SEED: ${COURSE_SEED:-true}
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./SQL_Scripts:/opt/pcclub/SQL_Scripts:ro
+      - ./deployment/10-init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
+          && psql -X -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -Atqc
+          "SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='pcclub_app')"
+          | grep -qx t
+      interval: 3s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: pcclub
+      PGUSER: pcclub_app
+      PGPASSWORD: ${APP_DB_PASSWORD:?Set APP_DB_PASSWORD in .env}
+      PGSSLMODE: disable
+      SERVER_ADDR: ":8080"
+      BCRYPT_COST: ${BCRYPT_COST:-10}
+      AUDIT_READ_TOKEN: ${AUDIT_READ_TOKEN:-}
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    volumes:
+      - ./data:/app/data:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  pgdata:

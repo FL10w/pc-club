@@ -39,6 +39,8 @@ type Container struct {
 	ProductUseCase      service.ProductUseCase
 	OrderUseCase        service.OrderUseCase
 	SessionUseCase      service.SessionUseCase
+	ReportRepo          repository.ReportRepository
+	ReportUseCase       service.ReportUseCase
 }
 
 // NewContainer builds the full application dependency graph.
@@ -58,6 +60,7 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 	auditRepo := repository.NewAuditRepository()
 	availabilityRepo := repository.NewAvailabilityRepository()
 	reservationRepo := repository.NewReservationRepository(sessionRepo)
+	reportRepo := repository.NewReportRepository()
 	db := database.New(pool)
 	if err := auditRepo.VerifyFinancialAudit(ctx, db); err != nil {
 		pool.Close()
@@ -69,6 +72,8 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 	}
 
 	return &Container{
+		ReportRepo:          reportRepo,
+		ReportUseCase:       service.NewReportUseCase(reportRepo),
 		Config:              cfg,
 		DB:                  db,
 		Pool:                pool,

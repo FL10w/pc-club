@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "version": "1.0.0",
-    "title": "pc-club - sessions, reservations, availability, equipment, pricing, users and finance (A02-A09, B01-B12)",
-    "description": "REST API for A02 zones, A03 computer places, A04 equipment, A05 tariffs/discounts, A06 read-only interval availability, A07 reservations, A08 gaming session lifecycle, A09 concurrency protection and Developer B users, wallets, products, inventory, orders, payments and financial audit. All monetary changes are atomic and audit is mandatory. Request bodies must be one JSON object up to 1 MiB; unknown fields are rejected. Explicit null values are rejected except zones.description, nullable device fields (inventory_code, storage_gb, operating_system), and nullable discount fields (zone_id, max_discount_amount, min_duration_minutes, valid_to), and reservations.note. User authentication is not implemented for regular routes: use a demonstration or restricted environment. Financial audit requires a separate read-only administrative Bearer token. Other Developer A endpoints and SQL-only procedures are outside this specification."
+    "title": "pc-club - course project API",
+    "description": "REST API for A02 zones, A03 computer places, A04 equipment, A05 tariffs/discounts, A06 read-only interval availability, A07 reservations, A08 gaming session lifecycle, A09 concurrency protection, A10 mandatory reservation audit, A11 measured indexes and Developer B users, wallets, products, inventory, orders, payments and financial audit. All monetary changes are atomic and audit is mandatory. Request bodies must be one JSON object up to 1 MiB; unknown fields are rejected. Explicit null values are rejected except zones.description, nullable device fields (inventory_code, storage_gb, operating_system), and nullable discount fields (zone_id, max_discount_amount, min_duration_minutes, valid_to), and reservations.note. User authentication is not implemented for regular routes: use a demonstration or restricted environment. Financial audit requires a separate read-only administrative Bearer token. Operational aggregate reports provide zone utilization, reservation creation-day trends and tariff usage. SQL-only financial reports and procedures are documented in the repository."
   },
   "servers": [
     {
@@ -58,6 +58,10 @@
     {
       "name": "Sessions",
       "description": "A08: start, list, read and complete gaming sessions. Payment is charged once at start using existing financial logic. Public demo routes do not authenticate user_id; restrict access before deployment."
+    },
+    {
+      "name": "Reports",
+      "description": "Read-only aggregate operational analytics. Required [from,to) interval up to 366 days. No user identifiers, secret data or monetary mutation; restrict the public demo API to a trusted environment."
     }
   ],
   "paths": {
@@ -3554,6 +3558,204 @@
           }
         }
       }
+    },
+    "/api/reports/zone-utilization": {
+      "get": {
+        "tags": [
+          "Reports"
+        ],
+        "operationId": "zoneUtilizationReport",
+        "security": [],
+        "summary": "Installed-capacity utilization by zone",
+        "description": "Clips actual session intervals to [from,to), uses actual ended_at or the statement time for active sessions, unions overlaps per place, and ranks zones. Completed and cancelled sessions contribute actual played time. Capacity is all currently registered places multiplied by the period; current maintenance/inactive flags do not reconstruct historical availability. Empty zones have a null percentage. Sorted by utilization rank then zone_id. Unknown or repeated query parameters and invalid periods/pagination return 400. This API does not authenticate callers; use a trusted demo environment.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ReportFrom"
+          },
+          {
+            "$ref": "#/components/parameters/ReportTo"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read-only ordered page of aggregate report rows.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ZoneUtilization"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "description": "Only GET and HEAD are supported.",
+            "headers": {
+              "Allow": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "GET, HEAD"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/reports/reservation-trends": {
+      "get": {
+        "tags": [
+          "Reports"
+        ],
+        "operationId": "reservationTrendsReport",
+        "security": [],
+        "summary": "Reservation creation cohorts and daily trends",
+        "description": "Groups reservations created in [from,to) by Europe/Moscow date and zone. Status columns describe current outcomes, not dates of status transitions. Includes zero days and all current zones, previous-day change and a seven-day moving average within the requested period. Sorted by day descending then zone_id. Unknown or repeated query parameters and invalid periods/pagination return 400. This API does not authenticate callers; use a trusted demo environment.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ReportFrom"
+          },
+          {
+            "$ref": "#/components/parameters/ReportTo"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read-only ordered page of aggregate report rows.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReservationTrend"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "description": "Only GET and HEAD are supported.",
+            "headers": {
+              "Allow": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "GET, HEAD"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/reports/tariff-usage": {
+      "get": {
+        "tags": [
+          "Reports"
+        ],
+        "operationId": "tariffUsageReport",
+        "security": [],
+        "summary": "Tariff usage from saved session durations",
+        "description": "Counts sessions whose started_at is in [from,to), including all statuses. Shows distinct players, status counts, saved booked minutes, averages, rank and share. Current tariff price is never used or recalculated. Includes unused tariffs; undefined averages and shares are null. Sorted by session-count rank then tariff_id. Unknown or repeated query parameters and invalid periods/pagination return 400. This API does not authenticate callers; use a trusted demo environment.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ReportFrom"
+          },
+          {
+            "$ref": "#/components/parameters/ReportTo"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read-only ordered page of aggregate report rows.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TariffUsage"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "description": "Only GET and HEAD are supported.",
+            "headers": {
+              "Allow": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "GET, HEAD"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5699,6 +5901,239 @@
             ]
           }
         }
+      },
+      "ZoneUtilization": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rank",
+          "zone_id",
+          "zone_name",
+          "place_count",
+          "session_count",
+          "occupied_minutes",
+          "capacity_minutes",
+          "utilization_percent"
+        ],
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "zone_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "zone_name": {
+            "type": "string"
+          },
+          "place_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "session_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "occupied_minutes": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0
+          },
+          "capacity_minutes": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0
+          },
+          "utilization_percent": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Rounded percentage; null when the denominator is zero."
+          }
+        }
+      },
+      "ReservationTrend": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "day",
+          "zone_id",
+          "zone_name",
+          "total",
+          "pending",
+          "confirmed",
+          "completed",
+          "cancelled",
+          "no_show",
+          "previous_day_total",
+          "day_change",
+          "rolling_7_day_average",
+          "average_lead_minutes"
+        ],
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date",
+            "description": "Moscow calendar date of reservation creation."
+          },
+          "zone_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "zone_name": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "pending": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "confirmed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "completed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cancelled": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "no_show": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "previous_day_total": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true,
+            "minimum": 0,
+            "description": "Previous day within the requested period; null on its first day."
+          },
+          "day_change": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true,
+            "description": "Total minus previous_day_total; null on the first requested day."
+          },
+          "rolling_7_day_average": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0,
+            "description": "Average across this day and up to six earlier days within the requested period, including zero days."
+          },
+          "average_lead_minutes": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Average starts_at minus created_at, in minutes; null for zero reservations."
+          }
+        }
+      },
+      "TariffUsage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rank",
+          "tariff_id",
+          "zone_id",
+          "zone_name",
+          "tariff_name",
+          "session_count",
+          "unique_users",
+          "completed_sessions",
+          "active_sessions",
+          "cancelled_sessions",
+          "booked_minutes",
+          "average_booked_minutes",
+          "share_percent"
+        ],
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "tariff_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "zone_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "zone_name": {
+            "type": "string"
+          },
+          "tariff_name": {
+            "type": "string"
+          },
+          "session_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "unique_users": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "completed_sessions": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "active_sessions": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cancelled_sessions": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "booked_minutes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Sum of saved session duration_minutes, including cancelled sessions; this is booked time, not actual occupied or billed time."
+          },
+          "average_booked_minutes": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "minimum": 0
+          },
+          "share_percent": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Rounded percentage; null when the denominator is zero."
+          }
+        }
       }
     },
     "parameters": {
@@ -5948,6 +6383,28 @@
           "$ref": "#/components/schemas/SessionStatus"
         },
         "description": "One exact status. All statuses are returned when omitted."
+      },
+      "ReportFrom": {
+        "name": "from",
+        "in": "query",
+        "required": true,
+        "description": "Inclusive beginning of a report interval. RFC3339 with an explicit valid timezone; from < to, maximum elapsed duration 366 days. Provide once.",
+        "schema": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "example": "2026-11-01T00:00:00Z"
+      },
+      "ReportTo": {
+        "name": "to",
+        "in": "query",
+        "required": true,
+        "description": "Exclusive end of a report interval. RFC3339 with an explicit valid timezone; from < to, maximum elapsed duration 366 days. Provide once.",
+        "schema": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "example": "2026-11-18T00:00:00Z"
       }
     },
     "responses": {

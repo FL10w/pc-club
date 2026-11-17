@@ -13,11 +13,6 @@ import (
 	"myproject/internal/di"
 )
 
-type loginReq struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
-}
-
 func main() {
 	ctx := context.Background()
 	cfg := config.MustLoad()
@@ -72,6 +67,7 @@ func newServerMux(container *di.Container) *http.ServeMux {
 	registerAuditRoutes(mux, container)
 	registerDocsRoutes(mux)
 	registerSessionRoutes(mux, container)
+	registerReportRoutes(mux, container)
 	mux.HandleFunc("/health", healthHandler)
 	return mux
 }
