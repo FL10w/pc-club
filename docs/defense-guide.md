@@ -1,6 +1,6 @@
 # Защита: что показать
 
-Откройте [ER-модель](database-design.md), Swagger и на отдельной учебной БД выполните `python scripts/verify_demo.py`. Скрипт печатает ID созданных объектов.
+Откройте [ER-модель](database-design.md), Swagger и на отдельной учебной БД выполните `python tests/scripts/verify_demo.py`. Скрипт печатает ID созданных объектов.
 
 1. **Кошелёк:** пополнение на 100 с повтором того же `Idempotency-Key`; деньги приходят один раз.
 2. **Бронь → игра:** подтверждение, оплата сессии на 75 и завершение. Повтор завершения не создаёт новый платёж.
@@ -13,11 +13,11 @@ Go задаёт границы транзакции, PostgreSQL проверяе
 Задайте `TEST_POSTGRES_URL` на отдельную тестовую PostgreSQL и запустите из корня проекта:
 
 ```sh
-go test -tags integration ./tests/api ./internal/service -run 'TestConcurrentBookingsHaveOneWinner|TestOrderPaymentPGErrorsRollBackAllChanges' -count=1 -v
+go test -tags integration ./tests/api ./tests/service -run 'TestConcurrentBookingsHaveOneWinner|TestOrderPaymentPGErrorsRollBackAllChanges' -count=1 -v
 ```
 
 - **Гонка:** независимые подключения претендуют на один интервал; фиксируется одна бронь. Объясните блокировку места, `EXCLUDE` и `READ COMMITTED` после ожидания.
-- **Откат:** ошибка после уже сделанных записей отменяет изменения заказа, платежа, склада, кошелька и аудита. Отказ при нулевом балансе сам по себе этого не показывает. Отдельный [тест deadlock](../internal/service/transaction_retry_integration_test.go) показывает повтор прерванной транзакции, а не повтор после неизвестного исхода `COMMIT`.
+- **Откат:** ошибка после уже сделанных записей отменяет изменения заказа, платежа, склада, кошелька и аудита. Отказ при нулевом балансе сам по себе этого не показывает. Отдельный [тест deadlock](../tests/service/transaction_retry_integration_test.go) показывает повтор прерванной транзакции, а не повтор после неизвестного исхода `COMMIT`.
 
 ## Аудит, отчёт и индекс
 

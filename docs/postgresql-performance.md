@@ -13,7 +13,7 @@
 С заданным `TEST_POSTGRES_URL` на тестовую PostgreSQL:
 
 ```sh
-go test -tags integration ./internal/service -run TestB12FinancialAuditIndex -count=1 -v
+go test -tags integration ./tests/service -run TestB12FinancialAuditIndex -count=1 -v
 ```
 
 `B12_EXPLAIN_OUTPUT` сохраняет новый JSON по заданному пути. [Прочие запросы и набор >100 000 строк — в A11](a11-performance.md).

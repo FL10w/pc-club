@@ -10,7 +10,7 @@ Go REST API и PostgreSQL 18: бронирование и игровые сес�
 
 ```sh
 docker compose up --build --wait
-python scripts/verify_demo.py
+python tests/scripts/verify_demo.py
 ```
 
 [Swagger](http://localhost:8080/swagger/) · [OpenAPI](internal/api/swagger/openapi.json) · [Готовность](http://localhost:8080/health). По умолчанию API доступен только на `127.0.0.1:8080`, БД не публикует порт. У API нет полноценной аутентификации: используйте доверенную локальную среду.
