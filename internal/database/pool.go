@@ -18,7 +18,7 @@ const connectionTimeout = 5 * time.Second
 
 // NewPool creates a connection pool and waits until the database is reachable.
 func NewPool(ctx context.Context, url string) (*pgxpool.Pool, error) {
-	poolConfig, err := boundedPoolConfig(url)
+	poolConfig, err := BoundedPoolConfig(url)
 	if err != nil {
 		return nil, err
 	}
@@ -29,14 +29,14 @@ func NewPool(ctx context.Context, url string) (*pgxpool.Pool, error) {
 		return nil, err
 	}
 
-	if err := awaitDatabase(startupCtx, pool.Ping, 60, time.Second); err != nil {
+	if err := AwaitDatabase(startupCtx, pool.Ping, 60, time.Second); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("database startup failed (maximum wait %s): %w", StartupTimeout, err)
 	}
 	return pool, nil
 }
 
-func boundedPoolConfig(url string) (*pgxpool.Config, error) {
+func BoundedPoolConfig(url string) (*pgxpool.Config, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, err
@@ -51,7 +51,7 @@ func boundedPoolConfig(url string) (*pgxpool.Config, error) {
 
 // Retry exhaustion must return an error even when the caller's context is alive.
 // Waiting also observes cancellation instead of blocking startup for a second.
-func awaitDatabase(ctx context.Context, ping func(context.Context) error, attempts int, interval time.Duration) error {
+func AwaitDatabase(ctx context.Context, ping func(context.Context) error, attempts int, interval time.Duration) error {
 	var lastErr error
 	for i := 0; i < attempts; i++ {
 		if err := ctx.Err(); err != nil {

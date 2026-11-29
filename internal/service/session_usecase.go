@@ -82,7 +82,7 @@ func (s *SessionService) StartSession(
 	durationMinutes int,
 	discountCode, paymentMethod string,
 ) (*model.Session, error) {
-	return retryTransaction(ctx, func() (*model.Session, error) {
+	return RetryTransaction(ctx, func() (*model.Session, error) {
 		session, err := s.startSession(ctx, db, userID, placeID, tariffID, durationMinutes, discountCode, paymentMethod, nil)
 		return session, sessionStartError(err)
 	})
@@ -94,7 +94,7 @@ func (s *SessionService) StartSessionWithReservation(ctx context.Context, db dat
 	if reservationID <= 0 {
 		return nil, ErrInvalidReservationID
 	}
-	return retryTransaction(ctx, func() (*model.Session, error) {
+	return RetryTransaction(ctx, func() (*model.Session, error) {
 		session, err := s.startSession(ctx, db, userID, placeID, tariffID, durationMinutes, discountCode, paymentMethod, &reservationID)
 		return session, sessionStartError(err)
 	})
@@ -354,7 +354,7 @@ func (s *SessionService) ListSessions(ctx context.Context, db database.DB, filte
 // again, changes ended_at or creates another audit event. A08 SQL synchronizes
 // the linked reservation as part of the same UPDATE.
 func (s *SessionService) CompleteSession(ctx context.Context, db database.DB, sessionID int64) error {
-	_, err := retryTransaction(ctx, func() (struct{}, error) {
+	_, err := RetryTransaction(ctx, func() (struct{}, error) {
 		return struct{}{}, sessionStartError(s.completeSession(ctx, db, sessionID))
 	})
 	return err

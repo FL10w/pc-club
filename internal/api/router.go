@@ -13,13 +13,13 @@ import (
 
 func New(c *di.Container) *http.ServeMux {
 	mux := http.NewServeMux()
-	registerAPI(mux, c)
+	RegisterAPI(mux, c)
 	registerDocsRoutes(mux)
 	mux.HandleFunc("/health", healthHandler)
 	return mux
 }
 
-func registerAPI(mux httpx.Routes, c *di.Container) {
+func RegisterAPI(mux httpx.Routes, c *di.Container) {
 	club.Register(mux, c)
 	booking.Register(mux, c)
 	pricing.Register(mux, c)

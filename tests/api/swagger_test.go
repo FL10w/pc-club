@@ -1,4 +1,4 @@
-package api
+package api_test
 
 import (
 	"encoding/json"
@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"myproject/internal/api"
 )
 
 type routeSet map[string]bool
@@ -18,7 +20,7 @@ func (routes routeSet) HandleFunc(pattern string, _ func(http.ResponseWriter, *h
 
 func documentedRoutes(t *testing.T) routeSet {
 	t.Helper()
-	w := request(New(nil), "GET", "/swagger/openapi.json", "")
+	w := request(api.New(nil), "GET", "/swagger/openapi.json", "")
 	var doc struct {
 		Paths map[string]map[string]json.RawMessage
 	}
@@ -39,7 +41,7 @@ func documentedRoutes(t *testing.T) routeSet {
 
 func TestOpenAPIMatchesRegisteredRoutes(t *testing.T) {
 	registered := routeSet{}
-	registerAPI(registered, nil)
+	api.RegisterAPI(registered, nil)
 	documented := documentedRoutes(t)
 	for route := range registered {
 		if !documented[route] {
@@ -55,7 +57,7 @@ func TestOpenAPIMatchesRegisteredRoutes(t *testing.T) {
 
 func TestSwaggerOfflineAssets(t *testing.T) {
 	t.Chdir(t.TempDir())
-	mux := New(nil)
+	mux := api.New(nil)
 	externalURL := regexp.MustCompile(`(?i)["'](?:https?:)?//`)
 	for _, tc := range []struct{ file, mime string }{
 		{"", "text/html"}, {"swagger-initializer.js", "text/javascript"},

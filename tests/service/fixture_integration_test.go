@@ -1,6 +1,6 @@
 //go:build integration
 
-package service
+package service_test
 
 import (
 	"context"
@@ -14,7 +14,8 @@ import (
 	"myproject/internal/database"
 	"myproject/internal/model"
 	"myproject/internal/repository"
-	"myproject/internal/testdb"
+	"myproject/internal/service"
+	"myproject/tests/testdb"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,8 +27,8 @@ type sessionPGFixture struct {
 	ctx     context.Context
 	pool    *pgxpool.Pool
 	db      database.DB
-	svc     *SessionService
-	balance *BalanceService
+	svc     *service.SessionService
+	balance *service.BalanceService
 	userID  int64
 	zoneID  int64
 	places  []int64
@@ -94,9 +95,9 @@ func newSessionPGFixture(t *testing.T, price, initialBalance string) *sessionPGF
 
 	f := &sessionPGFixture{
 		t: t, ctx: ctx, pool: pool, db: database.New(pool),
-		svc: NewSessionService(repository.NewSessionRepository(), users,
+		svc: service.NewSessionService(repository.NewSessionRepository(), users,
 			repository.NewTariffRepository(), repository.NewZoneRepository(), payments),
-		balance: NewBalanceService(users, payments),
+		balance: service.NewBalanceService(users, payments),
 	}
 	f.userID = f.insertID("INSERT INTO users(username,email,password_hash) VALUES ('b04','b04@example.test','unused') RETURNING user_id")
 	f.zoneID = f.insertID("INSERT INTO zones(name) VALUES ('B04 zone') RETURNING zone_id")

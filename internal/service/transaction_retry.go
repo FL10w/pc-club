@@ -32,7 +32,7 @@ func transactionRetryError(err error) error {
 // Each callback owns its transaction, including rollback before it returns.
 // A retry starts from fresh reads; a single SQL statement is never replayed
 // inside an aborted transaction. The callback must not send external payments.
-func retryTransaction[T any](ctx context.Context, operation func() (T, error)) (T, error) {
+func RetryTransaction[T any](ctx context.Context, operation func() (T, error)) (T, error) {
 	var zero T
 	for attempt := 0; attempt < transactionMaxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {

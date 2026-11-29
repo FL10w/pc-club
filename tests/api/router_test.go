@@ -1,4 +1,4 @@
-package api
+package api_test
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"myproject/internal/api"
 	"myproject/internal/database"
 	"myproject/internal/di"
 	"myproject/internal/model"
@@ -33,7 +34,7 @@ func checkError(t *testing.T, w *httptest.ResponseRecorder, status int, message 
 }
 
 func TestPatchRejectsInvalidBody(t *testing.T) {
-	mux := New(nil)
+	mux := api.New(nil)
 	for _, tc := range []struct{ name, body, message string }{
 		{"malformed", `{`, "invalid or oversized reservation JSON body"},
 		{"oversized", `{"note":"` + strings.Repeat("x", 1<<20) + `"}`, "invalid or oversized reservation JSON body"},
@@ -52,7 +53,7 @@ func TestPatchRejectsInvalidBody(t *testing.T) {
 }
 
 func TestIDsAndMethods(t *testing.T) {
-	mux := New(nil)
+	mux := api.New(nil)
 	for _, id := range []string{"abc", "0", "-1", "9223372036854775808"} {
 		checkError(t, request(mux, "GET", "/api/places/"+id, ""), 400, "place id must be a positive integer")
 	}
@@ -97,7 +98,7 @@ func TestPatchDistinguishesOmissionFromNull(t *testing.T) {
 		{`{"note":""}`, service.UpdateReservationInput{NoteSet: true, Note: new("")}},
 	} {
 		p := &patchProbe{}
-		w := request(New(&di.Container{Reservations: p}), "PATCH", "/api/reservations/7", tc.body)
+		w := request(api.New(&di.Container{Reservations: p}), "PATCH", "/api/reservations/7", tc.body)
 		if w.Code != 200 || p.id != 7 || !reflect.DeepEqual(p.input, tc.want) {
 			t.Errorf("PATCH %s: status=%d id=%d input=%+v", tc.body, w.Code, p.id, p.input)
 		}
@@ -115,7 +116,7 @@ func TestPublicErrors(t *testing.T) {
 		{errors.Join(service.ErrReservationConflict, private), 409, service.ErrReservationConflict.Error(), ""},
 		{private, 500, "internal server error", ""},
 	} {
-		mux := New(&di.Container{Reservations: &patchProbe{err: tc.err}})
+		mux := api.New(&di.Container{Reservations: &patchProbe{err: tc.err}})
 		w := request(mux, "PATCH", "/api/reservations/7", `{"note":null}`)
 		checkError(t, w, tc.status, tc.message)
 		if got := w.Header().Get("Retry-After"); got != tc.retryAfter {

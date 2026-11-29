@@ -1,8 +1,7 @@
-package api
+package api_test
 
 import (
 	"context"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -10,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"myproject/internal/api"
 )
 
 // This optional browser check uses an installed Chrome/Edge executable and an
@@ -19,8 +20,7 @@ func TestSwaggerBrowserSmoke(t *testing.T) {
 	if browser == "" {
 		t.Skip("set B12_BROWSER_EXECUTABLE to an installed Chrome/Edge executable for the headless Swagger UI check")
 	}
-	mux := http.NewServeMux()
-	registerDocsRoutes(mux)
+	mux := api.New(nil)
 	server := httptest.NewServer(mux)
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)

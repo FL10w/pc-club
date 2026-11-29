@@ -16,12 +16,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"myproject/internal/api"
 	"myproject/internal/config"
 	"myproject/internal/di"
-	"myproject/internal/testdb"
+	"myproject/tests/testdb"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // This fixture installs the same scripts as install.sql in a generated DB.

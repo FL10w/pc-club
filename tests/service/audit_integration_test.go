@@ -1,6 +1,6 @@
 //go:build integration
 
-package service
+package service_test
 
 import (
 	"fmt"
@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"myproject/internal/repository"
+	"myproject/internal/service"
 
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
@@ -50,20 +51,20 @@ func TestAuditPGPendingStatusAndDeleteHaveBeforeAfterData(t *testing.T) {
 
 func TestRowAuditPGUserSnapshotsRedactCredentialsAndSkipNoops(t *testing.T) {
 	f := newSessionPGFixture(t, "75", "0")
-	users := NewUserService(repository.NewUserRepository(), 4)
+	users := service.NewUserService(repository.NewUserRepository(), 4)
 	user, err := users.CreateUser(f.ctx, f.db, "before", "before@example.test", "initial-private-password")
 	if err != nil {
 		t.Fatal(err)
 	}
 	name, password := "after", "rotated-private-password"
-	updated, err := users.UpdateUser(f.ctx, f.db, user.UserID, UpdateUserInput{Username: &name})
+	updated, err := users.UpdateUser(f.ctx, f.db, user.UserID, service.UpdateUserInput{Username: &name})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := users.UpdateUser(f.ctx, f.db, user.UserID, UpdateUserInput{Username: &name}); err != nil {
+	if _, err := users.UpdateUser(f.ctx, f.db, user.UserID, service.UpdateUserInput{Username: &name}); err != nil {
 		t.Fatal(err)
 	}
-	rotated, err := users.UpdateUser(f.ctx, f.db, user.UserID, UpdateUserInput{Password: &password})
+	rotated, err := users.UpdateUser(f.ctx, f.db, user.UserID, service.UpdateUserInput{Password: &password})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +170,7 @@ func TestRowAuditPGAppCannotSupplyActorOrExecuteWriters(t *testing.T) {
 
 func TestB10SQLFinancialRegression(t *testing.T) {
 	f := newSessionPGFixture(t, "100", "0")
-	script, err := os.ReadFile(filepath.Join("..", "..", "SQL_Scripts", "tests", "b10_financial_tests.sql"))
+	script, err := os.ReadFile(filepath.Join("..", "..", "tests", "sql", "b10_financial_tests.sql"))
 	if err != nil {
 		t.Fatal(err)
 	}

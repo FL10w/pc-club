@@ -18,7 +18,7 @@ func TestDefenseDemoScriptCompletesThreeWorkflows(t *testing.T) {
 		t.Skip("set COURSE_PYTHON to a Python 3 executable to check the demonstration script")
 	}
 	c, server := setupAPI(t)
-	command := exec.CommandContext(t.Context(), python, filepath.Join("..", "..", "scripts", "verify_demo.py"), "--base-url", server.URL)
+	command := exec.CommandContext(t.Context(), python, filepath.Join("..", "..", "tests", "scripts", "verify_demo.py"), "--base-url", server.URL)
 	output, err := command.CombinedOutput()
 	if err != nil || !strings.Contains(string(output), `"result": "PASS"`) {
 		t.Fatalf("demonstration failed: %v\n%s", err, output)

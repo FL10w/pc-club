@@ -73,7 +73,7 @@ func NewReservationUseCase(reservations repository.ReservationRepository, users 
 }
 
 func (s *reservationService) CreateReservation(ctx context.Context, db database.DB, input CreateReservationInput) (*model.Reservation, error) {
-	return retryTransaction(ctx, func() (*model.Reservation, error) {
+	return RetryTransaction(ctx, func() (*model.Reservation, error) {
 		r, err := s.createReservation(ctx, db, input)
 		return r, reservationError(err)
 	})
@@ -145,7 +145,7 @@ func (s *reservationService) ListReservations(ctx context.Context, db database.D
 }
 
 func (s *reservationService) UpdateReservation(ctx context.Context, db database.DB, id int64, input UpdateReservationInput) (*model.Reservation, error) {
-	return retryTransaction(ctx, func() (*model.Reservation, error) {
+	return RetryTransaction(ctx, func() (*model.Reservation, error) {
 		r, err := s.updateReservation(ctx, db, id, input)
 		return r, reservationError(err)
 	})
@@ -224,7 +224,7 @@ func (s *reservationService) CancelReservation(ctx context.Context, db database.
 }
 
 func (s *reservationService) changeReservationStatus(ctx context.Context, db database.DB, id int64, target string) (*model.Reservation, error) {
-	return retryTransaction(ctx, func() (*model.Reservation, error) {
+	return RetryTransaction(ctx, func() (*model.Reservation, error) {
 		r, err := s.changeReservationStatusOnce(ctx, db, id, target)
 		return r, reservationError(err)
 	})

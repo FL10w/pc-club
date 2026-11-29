@@ -1,6 +1,6 @@
 //go:build integration
 
-package service
+package service_test
 
 import (
 	"errors"
@@ -9,26 +9,27 @@ import (
 
 	"myproject/internal/model"
 	"myproject/internal/repository"
+	"myproject/internal/service"
 )
 
 type orderPGFixture struct {
 	*sessionPGFixture
-	orders   *OrderService
-	products *ProductService
+	orders   *service.OrderService
+	products *service.ProductService
 }
 
 func newOrderPGFixture(t *testing.T) *orderPGFixture {
 	f := newSessionPGFixture(t, "75", "100")
 	return &orderPGFixture{
 		sessionPGFixture: f,
-		orders:           NewOrderService(repository.NewUserRepository(), repository.NewMoneyRepository()),
-		products:         NewProductService(repository.NewMoneyRepository()),
+		orders:           service.NewOrderService(repository.NewUserRepository(), repository.NewMoneyRepository()),
+		products:         service.NewProductService(repository.NewMoneyRepository()),
 	}
 }
 
 func (f *orderPGFixture) product(sku string, price float64, stock int) *model.Product {
 	f.t.Helper()
-	p, err := f.products.CreateProduct(f.ctx, f.db, CreateProductInput{
+	p, err := f.products.CreateProduct(f.ctx, f.db, service.CreateProductInput{
 		SKU: sku, Name: sku, Category: "B07", Price: price, StockQuantity: stock,
 	})
 	if err != nil {
@@ -37,9 +38,9 @@ func (f *orderPGFixture) product(sku string, price float64, stock int) *model.Pr
 	return p
 }
 
-func (f *orderPGFixture) create(items ...OrderLineInput) *model.OrderDetails {
+func (f *orderPGFixture) create(items ...service.OrderLineInput) *model.OrderDetails {
 	f.t.Helper()
-	order, err := f.orders.CreateOrder(f.ctx, f.db, CreateOrderInput{UserID: f.userID, Items: items})
+	order, err := f.orders.CreateOrder(f.ctx, f.db, service.CreateOrderInput{UserID: f.userID, Items: items})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -87,7 +88,7 @@ func TestOrderPaymentPGErrorsRollBackAllChanges(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			f := newOrderPGFixture(t)
 			first, second := f.product("B08-FAIL-ONE", 10, 5), f.product("B08-FAIL-TWO", 20, 5)
-			order := f.create(OrderLineInput{ProductID: first.ProductID, Quantity: 1}, OrderLineInput{ProductID: second.ProductID, Quantity: 1})
+			order := f.create(service.OrderLineInput{ProductID: first.ProductID, Quantity: 1}, service.OrderLineInput{ProductID: second.ProductID, Quantity: 1})
 			f.exec(`CREATE FUNCTION b08_injected_failure() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 				BEGIN RAISE EXCEPTION 'B08 injected storage failure'; END; $$`)
 			switch stage {
@@ -128,7 +129,7 @@ func TestOrderPaymentPGErrorsRollBackAllChanges(t *testing.T) {
 func TestOrderPaymentPGDifferentOrdersCannotOverspendOneWallet(t *testing.T) {
 	f := newOrderPGFixture(t)
 	p := f.product("B08-SAME-WALLET", 75, 10)
-	orders := []*model.OrderDetails{f.create(OrderLineInput{ProductID: p.ProductID, Quantity: 1}), f.create(OrderLineInput{ProductID: p.ProductID, Quantity: 1})}
+	orders := []*model.OrderDetails{f.create(service.OrderLineInput{ProductID: p.ProductID, Quantity: 1}), f.create(service.OrderLineInput{ProductID: p.ProductID, Quantity: 1})}
 	start, outcomes := make(chan struct{}), make(chan error, 2)
 	for _, order := range orders {
 		go func(id int64) {
@@ -143,7 +144,7 @@ func TestOrderPaymentPGDifferentOrdersCannotOverspendOneWallet(t *testing.T) {
 		err := <-outcomes
 		if err == nil {
 			successes++
-		} else if errors.Is(err, ErrInsufficientBalance) {
+		} else if errors.Is(err, service.ErrInsufficientBalance) {
 			shortages++
 		} else {
 			t.Fatal(err)
@@ -157,12 +158,12 @@ func TestOrderPaymentPGDifferentOrdersCannotOverspendOneWallet(t *testing.T) {
 func TestOrderPaymentPGDifferentUsersCannotOversellLastStock(t *testing.T) {
 	f := newOrderPGFixture(t)
 	p := f.product("B08-LAST-ITEM", 50, 1)
-	first := f.create(OrderLineInput{ProductID: p.ProductID, Quantity: 1})
+	first := f.create(service.OrderLineInput{ProductID: p.ProductID, Quantity: 1})
 	other := f.insertID("INSERT INTO users(username,email,password_hash) VALUES ('b08-other','b08-other@example.test','unused') RETURNING user_id")
 	if _, err := f.balance.TopUp(f.ctx, f.db, other, "100", "cash", "other-funding"); err != nil {
 		t.Fatal(err)
 	}
-	second, err := f.orders.CreateOrder(f.ctx, f.db, CreateOrderInput{UserID: other, Items: []OrderLineInput{{ProductID: p.ProductID, Quantity: 1}}})
+	second, err := f.orders.CreateOrder(f.ctx, f.db, service.CreateOrderInput{UserID: other, Items: []service.OrderLineInput{{ProductID: p.ProductID, Quantity: 1}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +181,7 @@ func TestOrderPaymentPGDifferentUsersCannotOversellLastStock(t *testing.T) {
 		err := <-outcomes
 		if err == nil {
 			successes++
-		} else if errors.Is(err, ErrOrderInsufficientStock) {
+		} else if errors.Is(err, service.ErrOrderInsufficientStock) {
 			shortages++
 		} else {
 			t.Fatal(err)

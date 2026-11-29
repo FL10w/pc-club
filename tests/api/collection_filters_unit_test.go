@@ -1,4 +1,4 @@
-package api
+package api_test
 
 import (
 	"net/http"
@@ -6,12 +6,13 @@ import (
 	"strings"
 	"testing"
 
+	"myproject/internal/api"
 	"myproject/internal/di"
 	"myproject/internal/service"
 )
 
 func TestCollectionListsRejectInvalidFiltersBeforeStorage(t *testing.T) {
-	mux := New(&di.Container{
+	mux := api.New(&di.Container{
 		Users:    service.NewUserService(nil, 4),
 		Zones:    service.NewZoneService(nil),
 		Products: service.NewProductService(nil),

@@ -1,12 +1,13 @@
 //go:build integration
 
-package service
+package service_test
 
 import (
 	"testing"
 	"time"
 
 	"myproject/internal/repository"
+	"myproject/internal/service"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -37,10 +38,10 @@ func operationalReportSession(t *testing.T, f *sessionPGFixture, user, place, ta
 	return id
 }
 
-func operationalReportFixture(t *testing.T) (*sessionPGFixture, *ReportService) {
+func operationalReportFixture(t *testing.T) (*sessionPGFixture, *service.ReportService) {
 	t.Helper()
 	f := newSessionPGFixture(t, "100", "0")
-	return f, NewReportService(repository.NewReportRepository())
+	return f, service.NewReportService(repository.NewReportRepository())
 }
 
 func TestOperationalReportPGZoneUtilizationKnownUnionAndBoundaries(t *testing.T) {
@@ -55,7 +56,7 @@ func TestOperationalReportPGZoneUtilizationKnownUnionAndBoundaries(t *testing.T)
 	operationalReportSession(t, f, f.userID, f.places[3], f.tariff, from.Add(-time.Hour), "completed", 60)
 	operationalReportSession(t, f, f.userID, f.places[4], f.tariff, to, "completed", 60)
 	emptyZone := f.insertID("INSERT INTO zones(name) VALUES('Report empty') RETURNING zone_id")
-	rows, err := svc.ZoneUtilization(f.ctx, f.db, ReportFilter{From: from, To: to, Limit: 50})
+	rows, err := svc.ZoneUtilization(f.ctx, f.db, service.ReportFilter{From: from, To: to, Limit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +72,7 @@ func TestOperationalReportPGZoneUtilizationKnownUnionAndBoundaries(t *testing.T)
 	}
 	// A second zero-capacity zone ties on rank; pagination must break the tie by ID.
 	f.insertID("INSERT INTO zones(name) VALUES('Report empty 2') RETURNING zone_id")
-	page, err := svc.ZoneUtilization(f.ctx, f.db, ReportFilter{From: from, To: to, Limit: 1, Offset: 1})
+	page, err := svc.ZoneUtilization(f.ctx, f.db, service.ReportFilter{From: from, To: to, Limit: 1, Offset: 1})
 	if err != nil || len(page) != 1 || page[0].ZoneID != emptyZone || page[0].Rank != 2 {
 		t.Fatalf("report pagination=%+v %v", page, err)
 	}
@@ -90,7 +91,7 @@ func TestOperationalReportPGReservationCohortTrendKnownValues(t *testing.T) {
 		}
 		f.exec(`INSERT INTO reservations(user_id,place_id,starts_at,ends_at,status,created_at) VALUES($1,$2,$3,$4,$5,$6)`, f.userID, f.places[i], starts, starts.Add(time.Hour), status, created)
 	}
-	rows, err := svc.ReservationTrends(f.ctx, f.db, ReportFilter{From: from, To: to, Limit: 50})
+	rows, err := svc.ReservationTrends(f.ctx, f.db, service.ReportFilter{From: from, To: to, Limit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +121,7 @@ func TestOperationalReportPGTariffUsageKnownSnapshotSharesAndEmptyTariff(t *test
 	operationalReportSession(t, f, f.userID, f.places[0], f.tariff, from.Add(3*time.Hour), "completed", 60)
 	operationalReportSession(t, f, other, f.places[0], f.tariff, from.Add(5*time.Hour), "cancelled", 15)
 	operationalReportSession(t, f, other, f.places[0], second, from.Add(7*time.Hour), "completed", 30)
-	rows, err := svc.TariffUsage(f.ctx, f.db, ReportFilter{From: from, To: to, Limit: 50})
+	rows, err := svc.TariffUsage(f.ctx, f.db, service.ReportFilter{From: from, To: to, Limit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +137,7 @@ func TestOperationalReportPGTariffUsageKnownSnapshotSharesAndEmptyTariff(t *test
 	if rows[2].TariffID != unused || rows[2].SessionCount != 0 || rows[2].AverageBookedMinutes != nil || rows[2].SharePercent == nil || *rows[2].SharePercent != 0 {
 		t.Fatalf("unused tariff wrong: %+v", rows[2])
 	}
-	page, err := svc.TariffUsage(f.ctx, f.db, ReportFilter{From: from, To: to, Limit: 1, Offset: 1})
+	page, err := svc.TariffUsage(f.ctx, f.db, service.ReportFilter{From: from, To: to, Limit: 1, Offset: 1})
 	if err != nil || len(page) != 1 || page[0].TariffID != second || page[0].Rank != 2 || page[0].SharePercent == nil || *page[0].SharePercent != 25 {
 		t.Fatalf("tariff page lost its full-report rank or share: %+v %v", page, err)
 	}
@@ -153,7 +154,7 @@ func TestOperationalReportsPGCanRunInReadOnlyTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(f.ctx)
-	filter := ReportFilter{From: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), Limit: 50}
+	filter := service.ReportFilter{From: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), Limit: 50}
 	if _, err := svc.ZoneUtilization(f.ctx, tx, filter); err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +186,7 @@ func TestOperationalReportsPGMoscowCalendarDoesNotUseConnectionTimezone(t *testi
 	}
 	// Moscow used UTC+4 at that historical date.
 	from := time.Date(2011, 12, 28, 20, 0, 0, 0, time.UTC)
-	rows, err := svc.ReservationTrends(f.ctx, tx, ReportFilter{From: from, To: from.Add(3 * 24 * time.Hour), Limit: 50})
+	rows, err := svc.ReservationTrends(f.ctx, tx, service.ReportFilter{From: from, To: from.Add(3 * 24 * time.Hour), Limit: 50})
 	if err != nil || len(rows) != 3 || rows[0].Day != "2011-12-31" || rows[1].Day != "2011-12-30" || rows[2].Day != "2011-12-29" {
 		t.Fatalf("report used connection calendar: %+v %v", rows, err)
 	}

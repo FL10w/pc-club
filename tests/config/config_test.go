@@ -1,9 +1,11 @@
-package config
+package config_test
 
 import (
 	"net/url"
 	"os"
 	"testing"
+
+	"myproject/internal/config"
 )
 
 func TestPostgresURLUsesSeparatedCredentialsWithoutChangingPassword(t *testing.T) {
@@ -14,7 +16,7 @@ func TestPostgresURLUsesSeparatedCredentialsWithoutChangingPassword(t *testing.T
 	t.Setenv("PGUSER", "pcclub_app")
 	password := "a@:/'?&#%$ punctuation"
 	t.Setenv("PGPASSWORD", password)
-	parsed, err := url.Parse(postgresURL())
+	parsed, err := url.Parse(config.MustLoad().PostgresURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +25,7 @@ func TestPostgresURLUsesSeparatedCredentialsWithoutChangingPassword(t *testing.T
 		t.Fatal("database credentials were changed while constructing URI")
 	}
 	t.Setenv("POSTGRES_URL", "postgres://explicit@localhost/another?sslmode=require")
-	if postgresURL() != os.Getenv("POSTGRES_URL") {
+	if config.MustLoad().PostgresURL != os.Getenv("POSTGRES_URL") {
 		t.Fatal("explicit POSTGRES_URL must take precedence")
 	}
 }

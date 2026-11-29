@@ -1,4 +1,4 @@
-package repository
+package repository_test
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"myproject/internal/database"
+	"myproject/internal/repository"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -39,7 +40,7 @@ func (row auditReadinessUnitRow) Scan(dest ...any) error {
 func TestVerifyRowAuditReadiness(t *testing.T) {
 	for _, ready := range []bool{true, false} {
 		db := &auditReadinessUnitDB{ready: ready}
-		err := NewAuditRepository().VerifyRowAudit(t.Context(), db)
+		err := repository.NewAuditRepository().VerifyRowAudit(t.Context(), db)
 		if ready && err != nil {
 			t.Fatal(err)
 		}
@@ -55,7 +56,7 @@ func TestVerifyRowAuditReadiness(t *testing.T) {
 func TestVerifyRowAuditPreservesDatabaseErrors(t *testing.T) {
 	failure := errors.New("metadata connection unavailable")
 	db := &auditReadinessUnitDB{err: failure}
-	if err := NewAuditRepository().VerifyRowAudit(t.Context(), db); !errors.Is(err, failure) {
+	if err := repository.NewAuditRepository().VerifyRowAudit(t.Context(), db); !errors.Is(err, failure) {
 		t.Fatalf("database error lost: %v", err)
 	}
 }

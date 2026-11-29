@@ -1,8 +1,10 @@
-package importer
+package importer_test
 
 import (
 	"strings"
 	"testing"
+
+	"myproject/internal/importer"
 )
 
 func TestProductsCSVValidatesBeforeDatabaseWrites(t *testing.T) {
@@ -14,14 +16,14 @@ func TestProductsCSVValidatesBeforeDatabaseWrites(t *testing.T) {
 		"sku,name,category,price,stock_quantity\n",
 		"sku,name,category,price,stock_quantity\na,A,C,NaN,1\n",
 	} {
-		if _, err := Products(t.Context(), nil, nil, strings.NewReader(body)); err == nil {
+		if _, err := importer.Products(t.Context(), nil, nil, strings.NewReader(body)); err == nil {
 			t.Fatalf("invalid CSV accepted: %q", body)
 		}
 	}
 }
 
 func TestProductsCSVPreservesMoneyAndOptionalFields(t *testing.T) {
-	rows, err := readProducts(strings.NewReader("\ufeffsku,name,category,price,stock_quantity,description,is_active\na,A,C,120.50,0,\"line, one\",false\n"))
+	rows, err := importer.ReadProducts(strings.NewReader("\ufeffsku,name,category,price,stock_quantity,description,is_active\na,A,C,120.50,0,\"line, one\",false\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
