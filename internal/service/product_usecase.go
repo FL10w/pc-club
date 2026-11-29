@@ -18,13 +18,14 @@ import (
 )
 
 var (
-	ErrInvalidProductID     = errors.New("ID товара должен быть положительным числом")
-	ErrInvalidProductData   = errors.New("некорректные данные товара: проверьте поля и неотрицательную цену с точностью до копеек")
-	ErrProductNotFound      = errors.New("товар не найден")
-	ErrProductSKUTaken      = errors.New("SKU уже используется")
-	ErrProductHasRelations  = errors.New("товар связан с заказом; вместо удаления можно установить is_active=false")
-	ErrInvalidStockQuantity = errors.New("некорректное количество: остаток неотрицательный, пополнение строго положительное, максимум 2147483647")
-	ErrProductStockLimit    = errors.New("остаток товара превысит 2147483647")
+	ErrInvalidProductID       = errors.New("ID товара должен быть положительным числом")
+	ErrInvalidProductCategory = errors.New("category must contain 1 to 60 characters of valid UTF-8 without NUL")
+	ErrInvalidProductData     = errors.New("некорректные данные товара: проверьте поля и неотрицательную цену с точностью до копеек")
+	ErrProductNotFound        = errors.New("товар не найден")
+	ErrProductSKUTaken        = errors.New("SKU уже используется")
+	ErrProductHasRelations    = errors.New("товар связан с заказом; вместо удаления можно установить is_active=false")
+	ErrInvalidStockQuantity   = errors.New("некорректное количество: остаток неотрицательный, пополнение строго положительное, максимум 2147483647")
+	ErrProductStockLimit      = errors.New("остаток товара превысит 2147483647")
 )
 
 const maxProductStock = 2147483647
@@ -49,22 +50,19 @@ type UpdateProductInput struct {
 	IsActive    *bool    `json:"is_active"`
 }
 
-type ProductUseCase interface {
-	CreateProduct(ctx context.Context, db database.DB, input CreateProductInput) (*model.Product, error)
-	ListProducts(ctx context.Context, db database.DB, limit, offset int) ([]model.Product, error)
-	GetProduct(ctx context.Context, db database.DB, id int64) (*model.Product, error)
-	UpdateProduct(ctx context.Context, db database.DB, id int64, input UpdateProductInput) (*model.Product, error)
-	DeleteProduct(ctx context.Context, db database.DB, id int64) error
-	RestockProduct(ctx context.Context, db database.DB, id int64, quantity int) (*model.Product, error)
+type ProductFilter struct {
+	Limit, Offset int
+	Category      *string
+	IsActive      *bool
 }
 
-type productService struct{ moneyRepo repository.MoneyRepository }
+type ProductService struct{ moneyRepo repository.MoneyRepository }
 
-func NewProductUseCase(moneyRepo repository.MoneyRepository) ProductUseCase {
-	return &productService{moneyRepo: moneyRepo}
+func NewProductService(moneyRepo repository.MoneyRepository) *ProductService {
+	return &ProductService{moneyRepo: moneyRepo}
 }
 
-func (s *productService) CreateProduct(ctx context.Context, db database.DB, input CreateProductInput) (*model.Product, error) {
+func (s *ProductService) CreateProduct(ctx context.Context, db database.DB, input CreateProductInput) (*model.Product, error) {
 	product := &model.Product{
 		SKU: strings.TrimSpace(input.SKU), Name: strings.TrimSpace(input.Name),
 		Category: strings.TrimSpace(input.Category), Price: input.Price,
@@ -87,14 +85,21 @@ func (s *productService) CreateProduct(ctx context.Context, db database.DB, inpu
 	return product, nil
 }
 
-func (s *productService) ListProducts(ctx context.Context, db database.DB, limit, offset int) ([]model.Product, error) {
-	if limit < 1 || limit > 100 || offset < 0 {
+func (s *ProductService) ListProducts(ctx context.Context, db database.DB, filter ProductFilter) ([]model.Product, error) {
+	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
 		return nil, ErrInvalidPagination
 	}
-	return s.moneyRepo.ListProducts(ctx, db, limit, offset)
+	if filter.Category != nil {
+		category := strings.TrimSpace(*filter.Category)
+		if !validProductText(*filter.Category, 60) || category == "" {
+			return nil, ErrInvalidProductCategory
+		}
+		filter.Category = &category
+	}
+	return s.moneyRepo.ListProducts(ctx, db, repository.ProductFilter(filter))
 }
 
-func (s *productService) GetProduct(ctx context.Context, db database.DB, id int64) (*model.Product, error) {
+func (s *ProductService) GetProduct(ctx context.Context, db database.DB, id int64) (*model.Product, error) {
 	if id <= 0 {
 		return nil, ErrInvalidProductID
 	}
@@ -102,7 +107,7 @@ func (s *productService) GetProduct(ctx context.Context, db database.DB, id int6
 	return product, productError(err)
 }
 
-func (s *productService) UpdateProduct(ctx context.Context, db database.DB, id int64, input UpdateProductInput) (*model.Product, error) {
+func (s *ProductService) UpdateProduct(ctx context.Context, db database.DB, id int64, input UpdateProductInput) (*model.Product, error) {
 	if id <= 0 {
 		return nil, ErrInvalidProductID
 	}
@@ -150,14 +155,14 @@ func (s *productService) UpdateProduct(ctx context.Context, db database.DB, id i
 	return product, nil
 }
 
-func (s *productService) DeleteProduct(ctx context.Context, db database.DB, id int64) error {
+func (s *ProductService) DeleteProduct(ctx context.Context, db database.DB, id int64) error {
 	if id <= 0 {
 		return ErrInvalidProductID
 	}
 	return productError(s.moneyRepo.DeleteProduct(ctx, db, id))
 }
 
-func (s *productService) RestockProduct(ctx context.Context, db database.DB, id int64, quantity int) (*model.Product, error) {
+func (s *ProductService) RestockProduct(ctx context.Context, db database.DB, id int64, quantity int) (*model.Product, error) {
 	if id <= 0 {
 		return nil, ErrInvalidProductID
 	}

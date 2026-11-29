@@ -7,7 +7,6 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"myproject/internal/database"
@@ -48,34 +47,23 @@ type UpdateOrderInput struct {
 	Note  *string          `json:"note"`
 }
 
-type OrderUseCase interface {
-	CreateOrder(ctx context.Context, db database.DB, input CreateOrderInput) (*model.OrderDetails, error)
-	GetOrder(ctx context.Context, db database.DB, id int64) (*model.OrderDetails, error)
-	ListOrders(ctx context.Context, db database.DB, limit, offset int) ([]model.OrderDetails, error)
-	ListUserOrders(ctx context.Context, db database.DB, userID int64, limit, offset int) ([]model.OrderDetails, error)
-	UpdateOrder(ctx context.Context, db database.DB, id int64, input UpdateOrderInput) (*model.OrderDetails, error)
-	CancelOrder(ctx context.Context, db database.DB, id int64) error
-	PayOrder(ctx context.Context, db database.DB, id int64, method string) (*model.OrderDetails, error)
-}
-
-type orderService struct {
+type OrderService struct {
 	userRepo  repository.UserRepository
 	moneyRepo repository.MoneyRepository
-	auditRepo repository.AuditRepository
 }
 
-func NewOrderUseCase(userRepo repository.UserRepository, moneyRepo repository.MoneyRepository, auditRepo repository.AuditRepository) OrderUseCase {
-	return &orderService{userRepo: userRepo, moneyRepo: moneyRepo, auditRepo: auditRepo}
+func NewOrderService(userRepo repository.UserRepository, moneyRepo repository.MoneyRepository) *OrderService {
+	return &OrderService{userRepo: userRepo, moneyRepo: moneyRepo}
 }
 
-func (s *orderService) CreateOrder(ctx context.Context, db database.DB, input CreateOrderInput) (*model.OrderDetails, error) {
+func (s *OrderService) CreateOrder(ctx context.Context, db database.DB, input CreateOrderInput) (*model.OrderDetails, error) {
 	if input.UserID <= 0 {
 		return nil, ErrInvalidUserID
 	}
 	if !validOrderNote(input.Note) || !validOrderLines(input.Items) {
 		return nil, ErrInvalidOrderInput
 	}
-	tx, err := db.Begin(ctx)
+	tx, err := database.BeginReadCommitted(ctx, db)
 	if err != nil {
 		return nil, err
 	}
@@ -110,19 +98,14 @@ func (s *orderService) CreateOrder(ctx context.Context, db database.DB, input Cr
 		items[i].OrderItemID = itemID
 	}
 	details := &model.OrderDetails{Order: *order, Items: items, TotalAmount: total}
-	if err := s.auditRepo.Log(ctx, tx, &model.AuditLog{
-		EntityName: "food_orders", EntityID: id, Operation: "INSERT",
-		NewData: orderAuditData(details), ChangedAt: time.Now().UTC(),
-	}); err != nil {
-		return nil, err
-	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return nil, orderWriteError(err)
 	}
 	return details, nil
 }
 
-func (s *orderService) GetOrder(ctx context.Context, db database.DB, id int64) (*model.OrderDetails, error) {
+func (s *OrderService) GetOrder(ctx context.Context, db database.DB, id int64) (*model.OrderDetails, error) {
 	if id <= 0 {
 		return nil, ErrInvalidOrderID
 	}
@@ -139,14 +122,14 @@ func (s *orderService) GetOrder(ctx context.Context, db database.DB, id int64) (
 	return details, nil
 }
 
-func (s *orderService) ListOrders(ctx context.Context, db database.DB, limit, offset int) ([]model.OrderDetails, error) {
+func (s *OrderService) ListOrders(ctx context.Context, db database.DB, limit, offset int) ([]model.OrderDetails, error) {
 	if limit < 1 || limit > 100 || offset < 0 {
 		return nil, ErrInvalidPagination
 	}
 	return s.listOrders(ctx, db, 0, limit, offset)
 }
 
-func (s *orderService) ListUserOrders(ctx context.Context, db database.DB, userID int64, limit, offset int) ([]model.OrderDetails, error) {
+func (s *OrderService) ListUserOrders(ctx context.Context, db database.DB, userID int64, limit, offset int) ([]model.OrderDetails, error) {
 	if userID <= 0 {
 		return nil, ErrInvalidUserID
 	}
@@ -159,7 +142,7 @@ func (s *orderService) ListUserOrders(ctx context.Context, db database.DB, userI
 	return s.listOrders(ctx, db, userID, limit, offset)
 }
 
-func (s *orderService) listOrders(ctx context.Context, db database.DB, userID int64, limit, offset int) ([]model.OrderDetails, error) {
+func (s *OrderService) listOrders(ctx context.Context, db database.DB, userID int64, limit, offset int) ([]model.OrderDetails, error) {
 	orders, err := s.moneyRepo.ListOrderDetails(ctx, db, userID, limit, offset)
 	if err != nil {
 		return nil, err
@@ -172,7 +155,7 @@ func (s *orderService) listOrders(ctx context.Context, db database.DB, userID in
 	return orders, nil
 }
 
-func (s *orderService) UpdateOrder(ctx context.Context, db database.DB, id int64, input UpdateOrderInput) (*model.OrderDetails, error) {
+func (s *OrderService) UpdateOrder(ctx context.Context, db database.DB, id int64, input UpdateOrderInput) (*model.OrderDetails, error) {
 	if id <= 0 {
 		return nil, ErrInvalidOrderID
 	}
@@ -180,7 +163,7 @@ func (s *orderService) UpdateOrder(ctx context.Context, db database.DB, id int64
 		(input.Items != nil && !validOrderLines(input.Items)) {
 		return nil, ErrInvalidOrderInput
 	}
-	tx, err := db.Begin(ctx)
+	tx, err := database.BeginReadCommitted(ctx, db)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +179,7 @@ func (s *orderService) UpdateOrder(ctx context.Context, db database.DB, id int64
 	if err := setOrderTotal(previous); err != nil {
 		return nil, err
 	}
-	oldData := orderAuditData(previous)
+
 	if input.Items != nil {
 		items, _, err := s.prepareOrderItems(ctx, tx, input.Items, previous.Items)
 		if err != nil {
@@ -220,46 +203,33 @@ func (s *orderService) UpdateOrder(ctx context.Context, db database.DB, id int64
 	if err := setOrderTotal(details); err != nil {
 		return nil, err
 	}
-	if err := s.auditRepo.Log(ctx, tx, &model.AuditLog{
-		EntityName: "food_orders", EntityID: id, Operation: "UPDATE", OldData: oldData,
-		NewData: orderAuditData(details), ChangedAt: time.Now().UTC(),
-	}); err != nil {
-		return nil, err
-	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return nil, orderWriteError(err)
 	}
 	return details, nil
 }
 
-func (s *orderService) CancelOrder(ctx context.Context, db database.DB, id int64) error {
+func (s *OrderService) CancelOrder(ctx context.Context, db database.DB, id int64) error {
 	if id <= 0 {
 		return ErrInvalidOrderID
 	}
-	tx, err := db.Begin(ctx)
+	tx, err := database.BeginReadCommitted(ctx, db)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	order, err := s.editableOrder(ctx, tx, id)
-	if err != nil {
+	if _, err := s.editableOrder(ctx, tx, id); err != nil {
 		return err
 	}
 	if err := s.moneyRepo.CancelOrder(ctx, tx, id); err != nil {
 		return orderWriteError(err)
 	}
-	if err := s.auditRepo.Log(ctx, tx, &model.AuditLog{
-		EntityName: "food_orders", EntityID: id, Operation: "UPDATE",
-		OldData:   marshalAuditData(map[string]any{"status": order.Status}),
-		NewData:   marshalAuditData(map[string]any{"status": "cancelled"}),
-		ChangedAt: time.Now().UTC(),
-	}); err != nil {
-		return err
-	}
+
 	return orderWriteError(tx.Commit(ctx))
 }
 
-func (s *orderService) checkUser(ctx context.Context, db database.DB, userID int64) error {
+func (s *OrderService) checkUser(ctx context.Context, db database.DB, userID int64) error {
 	_, err := s.userRepo.GetByID(ctx, db, userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrUserNotFound
@@ -267,7 +237,7 @@ func (s *orderService) checkUser(ctx context.Context, db database.DB, userID int
 	return err
 }
 
-func (s *orderService) editableOrder(ctx context.Context, db database.DB, id int64) (*model.FoodOrder, error) {
+func (s *OrderService) editableOrder(ctx context.Context, db database.DB, id int64) (*model.FoodOrder, error) {
 	order, err := s.moneyRepo.GetOrderByIDForUpdate(ctx, db, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrOrderNotFound
@@ -288,7 +258,7 @@ func (s *orderService) editableOrder(ctx context.Context, db database.DB, id int
 	return order, nil
 }
 
-func (s *orderService) prepareOrderItems(ctx context.Context, db database.DB, input []OrderLineInput, previous []model.OrderItem) ([]model.OrderItem, float64, error) {
+func (s *OrderService) prepareOrderItems(ctx context.Context, db database.DB, input []OrderLineInput, previous []model.OrderItem) ([]model.OrderItem, float64, error) {
 	oldItems := make(map[int64]model.OrderItem, len(previous))
 	for _, item := range previous {
 		oldItems[item.ProductID] = item
@@ -330,7 +300,7 @@ func (s *orderService) prepareOrderItems(ctx context.Context, db database.DB, in
 	return items, total, err
 }
 
-func (s *orderService) applyOrderItems(ctx context.Context, db database.DB, id int64, previous, desired []model.OrderItem) error {
+func (s *OrderService) applyOrderItems(ctx context.Context, db database.DB, id int64, previous, desired []model.OrderItem) error {
 	wanted := make(map[int64]bool, len(desired))
 	for _, item := range desired {
 		wanted[item.ProductID] = true
@@ -396,18 +366,6 @@ func setOrderTotal(details *model.OrderDetails) error {
 	total, err := orderTotal(details.Items)
 	details.TotalAmount = total
 	return err
-}
-
-func orderAuditData(details *model.OrderDetails) string {
-	var note any
-	if details.Order.Note.Valid {
-		note = details.Order.Note.String
-	}
-	return marshalAuditData(map[string]any{
-		"order_id": details.Order.OrderID, "user_id": details.Order.UserID,
-		"status": details.Order.Status, "note": note, "items": details.Items,
-		"total_amount": details.TotalAmount,
-	})
 }
 
 func orderWriteError(err error) error {

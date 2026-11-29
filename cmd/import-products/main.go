@@ -34,7 +34,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer container.Pool.Close()
-	ids, err := importer.Products(ctx, container.DB, container.ProductUseCase, file)
+	ids, err := importer.Products(ctx, container.DB, container.Products, file)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "import failed; no product from this file was committed:", err)
 		os.Exit(1)

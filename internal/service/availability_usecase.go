@@ -28,24 +28,20 @@ type AvailabilityResult struct {
 	Places           []model.AvailablePlace
 }
 
-type AvailabilityUseCase interface {
-	FindAvailablePlaces(context.Context, database.DB, AvailabilityFilter) (*AvailabilityResult, error)
-}
-
-type availabilityService struct {
+type AvailabilityService struct {
 	availabilityRepo repository.AvailabilityRepository
 	zoneRepo         repository.ZoneRepository
 	now              func() time.Time
 }
 
-func NewAvailabilityUseCase(availabilityRepo repository.AvailabilityRepository, zoneRepo repository.ZoneRepository, now func() time.Time) AvailabilityUseCase {
+func NewAvailabilityService(availabilityRepo repository.AvailabilityRepository, zoneRepo repository.ZoneRepository, now func() time.Time) *AvailabilityService {
 	if now == nil {
 		now = time.Now
 	}
-	return &availabilityService{availabilityRepo: availabilityRepo, zoneRepo: zoneRepo, now: now}
+	return &AvailabilityService{availabilityRepo: availabilityRepo, zoneRepo: zoneRepo, now: now}
 }
 
-func (s *availabilityService) FindAvailablePlaces(ctx context.Context, db database.DB, filter AvailabilityFilter) (*AvailabilityResult, error) {
+func (s *AvailabilityService) FindAvailablePlaces(ctx context.Context, db database.DB, filter AvailabilityFilter) (*AvailabilityResult, error) {
 	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
 		return nil, ErrInvalidPagination
 	}

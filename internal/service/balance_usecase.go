@@ -37,25 +37,18 @@ type TopUpResult struct {
 	Replayed      bool    `json:"replayed"`
 }
 
-type BalanceUseCase interface {
-	TopUp(ctx context.Context, db database.DB, userID int64, amount, method, key string) (*TopUpResult, error)
-	ListTransactions(ctx context.Context, db database.DB, userID int64, limit, offset int) ([]model.BalanceTransaction, error)
-}
-
-type balanceService struct {
+type BalanceService struct {
 	userRepo  repository.UserRepository
 	moneyRepo repository.MoneyRepository
 }
 
-// The audit argument is retained for compatibility with existing module wiring.
-// Financial audit rows are mandatory PostgreSQL triggers installed by B11.
-func NewBalanceUseCase(userRepo repository.UserRepository, moneyRepo repository.MoneyRepository, _ repository.AuditRepository) BalanceUseCase {
-	return &balanceService{userRepo: userRepo, moneyRepo: moneyRepo}
+func NewBalanceService(userRepo repository.UserRepository, moneyRepo repository.MoneyRepository) *BalanceService {
+	return &BalanceService{userRepo: userRepo, moneyRepo: moneyRepo}
 }
 
 // ListTransactions reads stored ledger entries without changing the wallet or
 // recalculating historical amounts. A missing user differs from an empty ledger.
-func (s *balanceService) ListTransactions(ctx context.Context, db database.DB, userID int64, limit, offset int) ([]model.BalanceTransaction, error) {
+func (s *BalanceService) ListTransactions(ctx context.Context, db database.DB, userID int64, limit, offset int) ([]model.BalanceTransaction, error) {
 	if userID <= 0 {
 		return nil, ErrInvalidUserID
 	}
@@ -71,7 +64,7 @@ func (s *balanceService) ListTransactions(ctx context.Context, db database.DB, u
 	return s.moneyRepo.ListBalanceTransactionsByUser(ctx, db, userID, limit, offset)
 }
 
-func (s *balanceService) TopUp(ctx context.Context, db database.DB, userID int64, amount, method, key string) (*TopUpResult, error) {
+func (s *BalanceService) TopUp(ctx context.Context, db database.DB, userID int64, amount, method, key string) (*TopUpResult, error) {
 	if userID <= 0 {
 		return nil, ErrInvalidUserID
 	}

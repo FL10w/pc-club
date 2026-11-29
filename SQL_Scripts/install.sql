@@ -13,3 +13,5 @@
 \ir a09_concurrency.sql
 \ir a10_reservation_audit.sql
 \ir a11_performance.sql
+\ir order_integrity.sql
+\ir operational_reports.sql

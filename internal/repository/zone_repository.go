@@ -13,14 +13,13 @@ import (
 type ZoneRepository interface {
 	CreateZone(ctx context.Context, db database.DB, z *model.Zone) (int64, error)
 	GetZoneByID(ctx context.Context, db database.DB, id int64) (*model.Zone, error)
-	GetZones(ctx context.Context, db database.DB) ([]*model.Zone, error)
-	ListZones(ctx context.Context, db database.DB, limit, offset int) ([]*model.Zone, error)
+	ListZones(ctx context.Context, db database.DB, filter ZoneFilter) ([]model.Zone, error)
 	GetZoneByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.Zone, error)
 	UpdateZone(ctx context.Context, db database.DB, z *model.Zone) error
 	DeleteZone(ctx context.Context, db database.DB, id int64) error
 	CreatePlace(ctx context.Context, db database.DB, p *model.Place) (int64, error)
 	GetPlaceByID(ctx context.Context, db database.DB, id int64) (*model.Place, error)
-	ListPlaces(ctx context.Context, db database.DB, filter PlaceFilter) ([]*model.Place, error)
+	ListPlaces(ctx context.Context, db database.DB, filter PlaceFilter) ([]model.Place, error)
 	GetPlaceByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.Place, error)
 	GetPlaceUsage(ctx context.Context, db database.DB, id int64) (PlaceUsage, error)
 	UpdatePlace(ctx context.Context, db database.DB, p *model.Place) error
@@ -29,9 +28,14 @@ type ZoneRepository interface {
 	GetDeviceByPlace(ctx context.Context, db database.DB, placeID int64) (*model.Device, error)
 	GetDeviceByID(ctx context.Context, db database.DB, id int64) (*model.Device, error)
 	GetDeviceByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.Device, error)
-	ListDevices(ctx context.Context, db database.DB, filter DeviceFilter) ([]*model.Device, error)
+	ListDevices(ctx context.Context, db database.DB, filter DeviceFilter) ([]model.Device, error)
 	UpdateDevice(ctx context.Context, db database.DB, d *model.Device) error
 	DeleteDevice(ctx context.Context, db database.DB, id int64) error
+}
+
+type ZoneFilter struct {
+	Limit, Offset int
+	IsActive      *bool
 }
 
 type PlaceFilter struct {
@@ -58,8 +62,10 @@ const (
 		VALUES ($1, $2, $3) RETURNING zone_id, name, description, is_active, created_at, updated_at`
 	zonesSelectByID = `SELECT zone_id, name, description, is_active, created_at, updated_at
 		FROM zones WHERE zone_id = $1`
-	zonesAll = `SELECT zone_id, name, description, is_active, created_at, updated_at
-		FROM zones ORDER BY zone_id`
+
+	zonesList = `SELECT zone_id, name, description, is_active, created_at, updated_at
+		FROM zones WHERE ($1::boolean IS NULL OR is_active = $1)
+		ORDER BY zone_id LIMIT $2 OFFSET $3`
 	zonesUpdate = `UPDATE zones SET name = $2, description = $3, is_active = $4
 		WHERE zone_id = $1 RETURNING name, description, is_active, created_at, updated_at`
 	zonesDelete = `DELETE FROM zones WHERE zone_id = $1`
@@ -131,29 +137,24 @@ func scanZone(row pgx.Row) (*model.Zone, error) {
 	return z, nil
 }
 
-func (r *pgZoneRepository) GetZones(ctx context.Context, db database.DB) ([]*model.Zone, error) {
-	return r.queryZones(ctx, db, zonesAll)
-}
-
-func (r *pgZoneRepository) ListZones(ctx context.Context, db database.DB, limit, offset int) ([]*model.Zone, error) {
-	return r.queryZones(ctx, db, zonesAll+" LIMIT $1 OFFSET $2", limit, offset)
-}
-
-func (r *pgZoneRepository) queryZones(ctx context.Context, db database.DB, query string, args ...any) ([]*model.Zone, error) {
-	rows, err := db.Query(ctx, query, args...)
+func (r *pgZoneRepository) ListZones(ctx context.Context, db database.DB, filter ZoneFilter) ([]model.Zone, error) {
+	rows, err := db.Query(ctx, zonesList, filter.IsActive, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	zones := make([]*model.Zone, 0)
+	zones := make([]model.Zone, 0)
 	for rows.Next() {
-		z := &model.Zone{}
+		var z model.Zone
 		if err := rows.Scan(&z.ZoneID, &z.Name, &z.Description, &z.IsActive, &z.CreatedAt, &z.UpdatedAt); err != nil {
 			return nil, err
 		}
 		zones = append(zones, z)
 	}
-	return zones, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return zones, nil
 }
 
 func (r *pgZoneRepository) UpdateZone(ctx context.Context, db database.DB, z *model.Zone) error {
@@ -202,21 +203,24 @@ func scanPlace(row pgx.Row) (*model.Place, error) {
 	return p, nil
 }
 
-func (r *pgZoneRepository) ListPlaces(ctx context.Context, db database.DB, filter PlaceFilter) ([]*model.Place, error) {
+func (r *pgZoneRepository) ListPlaces(ctx context.Context, db database.DB, filter PlaceFilter) ([]model.Place, error) {
 	rows, err := db.Query(ctx, placesList, filter.ZoneID, filter.Status, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	places := make([]*model.Place, 0)
+	places := make([]model.Place, 0)
 	for rows.Next() {
 		p, err := scanPlace(rows)
 		if err != nil {
 			return nil, err
 		}
-		places = append(places, p)
+		places = append(places, *p)
 	}
-	return places, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return places, nil
 }
 
 // Call after locking the place in the same transaction. The existing session
@@ -278,21 +282,24 @@ func scanDevice(row pgx.Row) (*model.Device, error) {
 	return d, nil
 }
 
-func (r *pgZoneRepository) ListDevices(ctx context.Context, db database.DB, filter DeviceFilter) ([]*model.Device, error) {
+func (r *pgZoneRepository) ListDevices(ctx context.Context, db database.DB, filter DeviceFilter) ([]model.Device, error) {
 	rows, err := db.Query(ctx, devicesList, filter.PlaceID, filter.Status, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	devices := make([]*model.Device, 0)
+	devices := make([]model.Device, 0)
 	for rows.Next() {
 		d, err := scanDevice(rows)
 		if err != nil {
 			return nil, err
 		}
-		devices = append(devices, d)
+		devices = append(devices, *d)
 	}
-	return devices, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return devices, nil
 }
 
 func (r *pgZoneRepository) UpdateDevice(ctx context.Context, db database.DB, d *model.Device) error {

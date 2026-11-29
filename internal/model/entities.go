@@ -186,15 +186,3 @@ type BalanceTransaction struct {
 	BalanceAfter    float64       `json:"balance_after"`
 	CreatedAt       time.Time     `json:"created_at"`
 }
-
-// AuditLog represents the audit_log table.
-type AuditLog struct {
-	AuditID     int64         `json:"audit_id"`
-	EntityName  string        `json:"entity_name"`
-	EntityID    int64         `json:"entity_id"`
-	Operation   string        `json:"operation"` // 'INSERT', 'UPDATE' or 'DELETE' (schema CHECK)
-	OldData     string        `json:"old_data"`  // raw JSON; empty string is written as NULL
-	NewData     string        `json:"new_data"`  // raw JSON; empty string is written as NULL
-	ActorUserID sql.NullInt64 `json:"actor_user_id"`
-	ChangedAt   time.Time     `json:"changed_at"`
-}

@@ -42,21 +42,13 @@ type PlaceFilter struct {
 	Status        *string
 }
 
-type PlaceUseCase interface {
-	CreatePlace(ctx context.Context, db database.DB, input CreatePlaceInput) (*model.Place, error)
-	GetPlace(ctx context.Context, db database.DB, id int64) (*model.Place, error)
-	ListPlaces(ctx context.Context, db database.DB, filter PlaceFilter) ([]model.Place, error)
-	UpdatePlace(ctx context.Context, db database.DB, id int64, input UpdatePlaceInput) (*model.Place, error)
-	DeletePlace(ctx context.Context, db database.DB, id int64) error
+type PlaceService struct{ zoneRepo repository.ZoneRepository }
+
+func NewPlaceService(zoneRepo repository.ZoneRepository) *PlaceService {
+	return &PlaceService{zoneRepo: zoneRepo}
 }
 
-type placeService struct{ zoneRepo repository.ZoneRepository }
-
-func NewPlaceUseCase(zoneRepo repository.ZoneRepository) PlaceUseCase {
-	return &placeService{zoneRepo: zoneRepo}
-}
-
-func (s *placeService) CreatePlace(ctx context.Context, db database.DB, input CreatePlaceInput) (*model.Place, error) {
+func (s *PlaceService) CreatePlace(ctx context.Context, db database.DB, input CreatePlaceInput) (*model.Place, error) {
 	place := &model.Place{ZoneID: input.ZoneID, PlaceNumber: input.PlaceNumber, Status: "active"}
 	if input.Status != nil {
 		place.Status = *input.Status
@@ -75,7 +67,7 @@ func (s *placeService) CreatePlace(ctx context.Context, db database.DB, input Cr
 	return place, nil
 }
 
-func (s *placeService) GetPlace(ctx context.Context, db database.DB, id int64) (*model.Place, error) {
+func (s *PlaceService) GetPlace(ctx context.Context, db database.DB, id int64) (*model.Place, error) {
 	if id <= 0 {
 		return nil, ErrInvalidPlaceID
 	}
@@ -83,27 +75,19 @@ func (s *placeService) GetPlace(ctx context.Context, db database.DB, id int64) (
 	return place, placeError(err)
 }
 
-func (s *placeService) ListPlaces(ctx context.Context, db database.DB, filter PlaceFilter) ([]model.Place, error) {
+func (s *PlaceService) ListPlaces(ctx context.Context, db database.DB, filter PlaceFilter) ([]model.Place, error) {
 	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
 		return nil, ErrInvalidPagination
 	}
 	if (filter.ZoneID != nil && *filter.ZoneID <= 0) || (filter.Status != nil && !validPlaceStatus(*filter.Status)) {
 		return nil, ErrInvalidPlaceFilter
 	}
-	places, err := s.zoneRepo.ListPlaces(ctx, db, repository.PlaceFilter{
+	return s.zoneRepo.ListPlaces(ctx, db, repository.PlaceFilter{
 		Limit: filter.Limit, Offset: filter.Offset, ZoneID: filter.ZoneID, Status: filter.Status,
 	})
-	if err != nil {
-		return nil, err
-	}
-	result := make([]model.Place, 0, len(places))
-	for _, place := range places {
-		result = append(result, *place)
-	}
-	return result, nil
 }
 
-func (s *placeService) UpdatePlace(ctx context.Context, db database.DB, id int64, input UpdatePlaceInput) (*model.Place, error) {
+func (s *PlaceService) UpdatePlace(ctx context.Context, db database.DB, id int64, input UpdatePlaceInput) (*model.Place, error) {
 	if id <= 0 {
 		return nil, ErrInvalidPlaceID
 	}
@@ -162,7 +146,7 @@ func (s *placeService) UpdatePlace(ctx context.Context, db database.DB, id int64
 	return place, nil
 }
 
-func (s *placeService) DeletePlace(ctx context.Context, db database.DB, id int64) error {
+func (s *PlaceService) DeletePlace(ctx context.Context, db database.DB, id int64) error {
 	if id <= 0 {
 		return ErrInvalidPlaceID
 	}

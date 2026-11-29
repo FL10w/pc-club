@@ -36,10 +36,10 @@ func (row auditReadinessUnitRow) Scan(dest ...any) error {
 	return nil
 }
 
-func TestVerifyReservationAuditReadiness(t *testing.T) {
+func TestVerifyRowAuditReadiness(t *testing.T) {
 	for _, ready := range []bool{true, false} {
 		db := &auditReadinessUnitDB{ready: ready}
-		err := NewAuditRepository().VerifyReservationAudit(t.Context(), db)
+		err := NewAuditRepository().VerifyRowAudit(t.Context(), db)
 		if ready && err != nil {
 			t.Fatal(err)
 		}
@@ -52,10 +52,10 @@ func TestVerifyReservationAuditReadiness(t *testing.T) {
 	}
 }
 
-func TestVerifyReservationAuditPreservesDatabaseErrors(t *testing.T) {
+func TestVerifyRowAuditPreservesDatabaseErrors(t *testing.T) {
 	failure := errors.New("metadata connection unavailable")
 	db := &auditReadinessUnitDB{err: failure}
-	if err := NewAuditRepository().VerifyReservationAudit(t.Context(), db); !errors.Is(err, failure) {
+	if err := NewAuditRepository().VerifyRowAudit(t.Context(), db); !errors.Is(err, failure) {
 		t.Fatalf("database error lost: %v", err)
 	}
 }

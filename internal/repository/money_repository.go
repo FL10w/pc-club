@@ -21,12 +21,12 @@ type MoneyRepository interface {
 	CreateBalanceTransaction(ctx context.Context, db database.DB, t *model.BalanceTransaction) (int64, error)
 	GetProductByID(ctx context.Context, db database.DB, id int64) (*model.Product, error)
 	GetProductByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.Product, error)
-	ListProducts(ctx context.Context, db database.DB, limit, offset int) ([]model.Product, error)
+	ListProducts(ctx context.Context, db database.DB, filter ProductFilter) ([]model.Product, error)
 	CreateProduct(ctx context.Context, db database.DB, p *model.Product) (int64, error)
 	UpdateProduct(ctx context.Context, db database.DB, p *model.Product) error
 	DeleteProduct(ctx context.Context, db database.DB, id int64) error
 	RestockProduct(ctx context.Context, db database.DB, id int64, quantity int) (*model.Product, error)
-	UpdateStock(ctx context.Context, db database.DB, id int64, qty int) error
+
 	GetProductByIDForShare(ctx context.Context, db database.DB, id int64) (*model.Product, error)
 	CreateOrder(ctx context.Context, db database.DB, order *model.FoodOrder) (int64, error)
 	GetOrderByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.FoodOrder, error)
@@ -40,6 +40,12 @@ type MoneyRepository interface {
 	CreateOrderItem(ctx context.Context, db database.DB, item *model.OrderItem) (int64, error)
 	UpdateOrderItemQuantity(ctx context.Context, db database.DB, orderID, productID int64, quantity int) error
 	DeleteOrderItem(ctx context.Context, db database.DB, orderID, productID int64) error
+}
+
+type ProductFilter struct {
+	Limit, Offset int
+	Category      *string
+	IsActive      *bool
 }
 
 const (
@@ -80,7 +86,9 @@ const (
 		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING product_id, sku, name, category, description, price, stock_quantity, is_active, created_at, updated_at`
 
 	productsList = `SELECT product_id, sku, name, category, description, price, stock_quantity, is_active, created_at, updated_at
-		FROM products ORDER BY product_id LIMIT $1 OFFSET $2`
+		FROM products WHERE ($1::text IS NULL OR category = $1)
+		AND ($2::boolean IS NULL OR is_active = $2)
+		ORDER BY product_id LIMIT $3 OFFSET $4`
 
 	// Stock is deliberately absent from profile updates, so editing a name or
 	// price cannot overwrite an increment made by a concurrent restock.
@@ -93,8 +101,6 @@ const (
 		SET stock_quantity = stock_quantity + $1
 		WHERE product_id = $2 AND stock_quantity <= 2147483647 - $1
 		RETURNING product_id, sku, name, category, description, price, stock_quantity, is_active, created_at, updated_at`
-
-	productsUpdateStock = `UPDATE products SET stock_quantity = stock_quantity - $1 WHERE product_id = $2`
 )
 
 type pgMoneyRepository struct{}
@@ -209,8 +215,8 @@ func (r *pgMoneyRepository) GetProductByIDForUpdate(ctx context.Context, db data
 	return product, nil
 }
 
-func (r *pgMoneyRepository) ListProducts(ctx context.Context, db database.DB, limit, offset int) ([]model.Product, error) {
-	rows, err := db.Query(ctx, productsList, limit, offset)
+func (r *pgMoneyRepository) ListProducts(ctx context.Context, db database.DB, filter ProductFilter) ([]model.Product, error) {
+	rows, err := db.Query(ctx, productsList, filter.Category, filter.IsActive, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err
 	}
@@ -255,9 +261,4 @@ func (r *pgMoneyRepository) RestockProduct(ctx context.Context, db database.DB, 
 func scanProduct(row pgx.Row, p *model.Product) error {
 	return row.Scan(&p.ProductID, &p.SKU, &p.Name, &p.Category, &p.Description,
 		&p.Price, &p.StockQuantity, &p.IsActive, &p.CreatedAt, &p.UpdatedAt)
-}
-
-func (r *pgMoneyRepository) UpdateStock(ctx context.Context, db database.DB, id int64, qty int) error {
-	_, err := db.Exec(ctx, productsUpdateStock, qty, id)
-	return err
 }

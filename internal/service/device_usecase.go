@@ -58,21 +58,13 @@ type DeviceFilter struct {
 	Status        *string
 }
 
-type DeviceUseCase interface {
-	CreateDevice(ctx context.Context, db database.DB, input CreateDeviceInput) (*model.Device, error)
-	GetDevice(ctx context.Context, db database.DB, id int64) (*model.Device, error)
-	ListDevices(ctx context.Context, db database.DB, filter DeviceFilter) ([]model.Device, error)
-	UpdateDevice(ctx context.Context, db database.DB, id int64, input UpdateDeviceInput) (*model.Device, error)
-	DeleteDevice(ctx context.Context, db database.DB, id int64) error
+type DeviceService struct{ zoneRepo repository.ZoneRepository }
+
+func NewDeviceService(zoneRepo repository.ZoneRepository) *DeviceService {
+	return &DeviceService{zoneRepo: zoneRepo}
 }
 
-type deviceService struct{ zoneRepo repository.ZoneRepository }
-
-func NewDeviceUseCase(zoneRepo repository.ZoneRepository) DeviceUseCase {
-	return &deviceService{zoneRepo: zoneRepo}
-}
-
-func (s *deviceService) CreateDevice(ctx context.Context, db database.DB, input CreateDeviceInput) (*model.Device, error) {
+func (s *DeviceService) CreateDevice(ctx context.Context, db database.DB, input CreateDeviceInput) (*model.Device, error) {
 	// Validate the wider input before narrowing it to model.Device's int16.
 	if input.RamGB < 1 || input.RamGB > 32767 {
 		return nil, ErrInvalidDeviceData
@@ -120,7 +112,7 @@ func (s *deviceService) CreateDevice(ctx context.Context, db database.DB, input 
 	return device, nil
 }
 
-func (s *deviceService) GetDevice(ctx context.Context, db database.DB, id int64) (*model.Device, error) {
+func (s *DeviceService) GetDevice(ctx context.Context, db database.DB, id int64) (*model.Device, error) {
 	if id <= 0 {
 		return nil, ErrInvalidDeviceID
 	}
@@ -128,27 +120,19 @@ func (s *deviceService) GetDevice(ctx context.Context, db database.DB, id int64)
 	return device, deviceError(err)
 }
 
-func (s *deviceService) ListDevices(ctx context.Context, db database.DB, filter DeviceFilter) ([]model.Device, error) {
+func (s *DeviceService) ListDevices(ctx context.Context, db database.DB, filter DeviceFilter) ([]model.Device, error) {
 	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
 		return nil, ErrInvalidPagination
 	}
 	if (filter.PlaceID != nil && *filter.PlaceID <= 0) || (filter.Status != nil && !validDeviceStatus(*filter.Status)) {
 		return nil, ErrInvalidDeviceFilter
 	}
-	devices, err := s.zoneRepo.ListDevices(ctx, db, repository.DeviceFilter{
+	return s.zoneRepo.ListDevices(ctx, db, repository.DeviceFilter{
 		Limit: filter.Limit, Offset: filter.Offset, PlaceID: filter.PlaceID, Status: filter.Status,
 	})
-	if err != nil {
-		return nil, err
-	}
-	result := make([]model.Device, 0, len(devices))
-	for _, device := range devices {
-		result = append(result, *device)
-	}
-	return result, nil
 }
 
-func (s *deviceService) UpdateDevice(ctx context.Context, db database.DB, id int64, input UpdateDeviceInput) (*model.Device, error) {
+func (s *DeviceService) UpdateDevice(ctx context.Context, db database.DB, id int64, input UpdateDeviceInput) (*model.Device, error) {
 	if id <= 0 {
 		return nil, ErrInvalidDeviceID
 	}
@@ -189,7 +173,7 @@ func (s *deviceService) UpdateDevice(ctx context.Context, db database.DB, id int
 	return device, nil
 }
 
-func (s *deviceService) DeleteDevice(ctx context.Context, db database.DB, id int64) error {
+func (s *DeviceService) DeleteDevice(ctx context.Context, db database.DB, id int64) error {
 	if id <= 0 {
 		return ErrInvalidDeviceID
 	}
@@ -211,7 +195,7 @@ func (s *deviceService) DeleteDevice(ctx context.Context, db database.DB, id int
 	return deviceError(tx.Commit(ctx))
 }
 
-func (s *deviceService) lockDevice(ctx context.Context, db database.DB, id int64, target *int64) (*model.Device, error) {
+func (s *DeviceService) lockDevice(ctx context.Context, db database.DB, id int64, target *int64) (*model.Device, error) {
 	// Read without a device lock first: every writer locks places BEFORE devices.
 	snapshot, err := s.zoneRepo.GetDeviceByID(ctx, db, id)
 	if err != nil {
@@ -245,7 +229,7 @@ func (s *deviceService) lockDevice(ctx context.Context, db database.DB, id int64
 	return device, nil
 }
 
-func (s *deviceService) requireEmptyDevicePlace(ctx context.Context, db database.DB, placeID int64) error {
+func (s *DeviceService) requireEmptyDevicePlace(ctx context.Context, db database.DB, placeID int64) error {
 	_, err := s.zoneRepo.GetDeviceByPlace(ctx, db, placeID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -256,7 +240,7 @@ func (s *deviceService) requireEmptyDevicePlace(ctx context.Context, db database
 	return ErrDevicePlaceTaken
 }
 
-func (s *deviceService) requireIdleDevicePlace(ctx context.Context, db database.DB, placeID int64) error {
+func (s *DeviceService) requireIdleDevicePlace(ctx context.Context, db database.DB, placeID int64) error {
 	usage, err := s.zoneRepo.GetPlaceUsage(ctx, db, placeID)
 	if err != nil {
 		return deviceError(err)

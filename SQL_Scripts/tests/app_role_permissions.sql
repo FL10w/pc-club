@@ -7,7 +7,7 @@ DO $$
 DECLARE
     v_user bigint; v_zone bigint; v_place bigint; v_tariff bigint;
     v_topup bigint; v_session bigint; v_session_payment bigint;
-    v_product bigint; v_order bigint; v_order_payment bigint;
+    v_product bigint; v_order bigint;
     v_started timestamptz := clock_timestamp();
     v_balance numeric; v_stock integer;
 BEGIN
@@ -20,11 +20,15 @@ BEGIN
        OR has_database_privilege(current_database(),'CREATE')
        OR has_database_privilege(current_database(),'TEMPORARY')
        OR has_schema_privilege('public','CREATE')
-       OR has_table_privilege('audit_log','UPDATE')
+       OR to_regclass('public.v_financial_audit') IS NOT NULL
+       OR has_any_column_privilege('public.audit_log','SELECT, INSERT, UPDATE')
        OR has_table_privilege('audit_log','DELETE')
        OR has_table_privilege('audit_log','TRUNCATE')
        OR has_table_privilege('balance_transactions','UPDATE')
        OR has_table_privilege('balance_transactions','DELETE')
+       OR has_column_privilege('users','balance','INSERT')
+       OR has_column_privilege('users','balance','UPDATE')
+       OR has_sequence_privilege('public.users_user_id_seq','USAGE')
        OR has_function_privilege('public.adjust_user_balance(bigint,numeric,numeric,text,bigint)','EXECUTE') THEN
         RAISE EXCEPTION 'Application role has excessive privileges';
     END IF;
@@ -32,6 +36,10 @@ BEGIN
     BEGIN
         EXECUTE 'CREATE TABLE public.must_not_be_created_by_app(id integer)';
         RAISE EXCEPTION 'Application role created a schema object';
+    EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+    BEGIN
+        EXECUTE 'SELECT * FROM public.audit_log LIMIT 0';
+        RAISE EXCEPTION 'Application role can read raw audit history';
     EXCEPTION WHEN insufficient_privilege THEN NULL; END;
     BEGIN
         EXECUTE 'UPDATE audit_log SET new_data=''{}''::jsonb WHERE false';
@@ -50,8 +58,11 @@ BEGIN
     VALUES('role-check-'||pg_backend_pid(),'role-check-'||pg_backend_pid()||'@example.test','test-only-unused')
     RETURNING user_id INTO v_user;
     UPDATE users SET email='updated-role-check-'||pg_backend_pid()||'@example.test' WHERE user_id=v_user;
-    INSERT INTO audit_log(entity_name,entity_id,operation,new_data)
-    VALUES('users',v_user,'INSERT',jsonb_build_object('user_id',v_user));
+    BEGIN
+        INSERT INTO balance_transactions(user_id,transaction_type,amount,balance_after)
+        VALUES(v_user,'adjustment',1,0);
+        RAISE EXCEPTION 'Application role can insert an administrative balance adjustment';
+    EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 
     INSERT INTO zones(name) VALUES('Role check '||pg_backend_pid()) RETURNING zone_id INTO v_zone;
     INSERT INTO places(zone_id,place_number) VALUES(v_zone,1) RETURNING place_id INTO v_place;
@@ -79,7 +90,7 @@ BEGIN
     INSERT INTO food_orders(user_id) VALUES(v_user) RETURNING order_id INTO v_order;
     INSERT INTO order_items(order_id,product_id,quantity,unit_price) VALUES(v_order,v_product,2,10);
     INSERT INTO payments(user_id,order_id,amount,purpose,method,status,paid_at)
-    VALUES(v_user,v_order,20,'order','cash','succeeded',clock_timestamp()) RETURNING payment_id INTO v_order_payment;
+    VALUES(v_user,v_order,20,'order','cash','succeeded',clock_timestamp());
     UPDATE food_orders SET status='paid' WHERE order_id=v_order;
     SELECT balance INTO v_balance FROM users WHERE user_id=v_user;
     SELECT stock_quantity INTO v_stock FROM products WHERE product_id=v_product;
@@ -87,10 +98,6 @@ BEGIN
         RAISE EXCEPTION 'Role could not complete atomic wallet/stock operations';
     END IF;
     PERFORM assert_user_balance(v_user);
-    IF (SELECT count(*) FROM audit_log WHERE entity_name='payments'
-         AND entity_id IN(v_topup,v_session_payment,v_order_payment)) <> 3 THEN
-        RAISE EXCEPTION 'Mandatory financial audit failed under application privileges';
-    END IF;
 END;
 $$;
 SET CONSTRAINTS ALL IMMEDIATE;

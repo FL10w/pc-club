@@ -37,10 +37,10 @@ func operationalReportSession(t *testing.T, f *sessionPGFixture, user, place, ta
 	return id
 }
 
-func operationalReportFixture(t *testing.T) (*sessionPGFixture, ReportUseCase) {
+func operationalReportFixture(t *testing.T) (*sessionPGFixture, *ReportService) {
 	t.Helper()
 	f := newSessionPGFixture(t, "100", "0")
-	return f, NewReportUseCase(repository.NewReportRepository())
+	return f, NewReportService(repository.NewReportRepository())
 }
 
 func TestOperationalReportPGZoneUtilizationKnownUnionAndBoundaries(t *testing.T) {
@@ -69,8 +69,10 @@ func TestOperationalReportPGZoneUtilizationKnownUnionAndBoundaries(t *testing.T)
 	if rows[1].ZoneID != emptyZone || rows[1].PlaceCount != 0 || rows[1].UtilizationPercent != nil {
 		t.Fatalf("zero capacity must be null: %+v", rows[1])
 	}
+	// A second zero-capacity zone ties on rank; pagination must break the tie by ID.
+	f.insertID("INSERT INTO zones(name) VALUES('Report empty 2') RETURNING zone_id")
 	page, err := svc.ZoneUtilization(f.ctx, f.db, ReportFilter{From: from, To: to, Limit: 1, Offset: 1})
-	if err != nil || len(page) != 1 || page[0].ZoneID != emptyZone {
+	if err != nil || len(page) != 1 || page[0].ZoneID != emptyZone || page[0].Rank != 2 {
 		t.Fatalf("report pagination=%+v %v", page, err)
 	}
 }
@@ -111,7 +113,7 @@ func TestOperationalReportPGTariffUsageKnownSnapshotSharesAndEmptyTariff(t *test
 	f, svc := operationalReportFixture(t)
 	from := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	to := from.Add(24 * time.Hour)
-	other := reservationPGOtherUser(t, f, "report-player")
+	other := newFixtureUser(t, f, "report-player")
 	second := f.insertID("INSERT INTO tariffs(zone_id,name,duration_minutes,price) VALUES($1,'Report half hour',30,50) RETURNING tariff_id", f.zoneID)
 	unused := f.insertID("INSERT INTO tariffs(zone_id,name,duration_minutes,price) VALUES($1,'Report unused',90,150) RETURNING tariff_id", f.zoneID)
 	operationalReportSession(t, f, f.userID, f.places[0], f.tariff, from.Add(time.Hour), "completed", 60)
@@ -133,6 +135,10 @@ func TestOperationalReportPGTariffUsageKnownSnapshotSharesAndEmptyTariff(t *test
 	}
 	if rows[2].TariffID != unused || rows[2].SessionCount != 0 || rows[2].AverageBookedMinutes != nil || rows[2].SharePercent == nil || *rows[2].SharePercent != 0 {
 		t.Fatalf("unused tariff wrong: %+v", rows[2])
+	}
+	page, err := svc.TariffUsage(f.ctx, f.db, ReportFilter{From: from, To: to, Limit: 1, Offset: 1})
+	if err != nil || len(page) != 1 || page[0].TariffID != second || page[0].Rank != 2 || page[0].SharePercent == nil || *page[0].SharePercent != 25 {
+		t.Fatalf("tariff page lost its full-report rank or share: %+v %v", page, err)
 	}
 }
 

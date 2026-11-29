@@ -6,29 +6,22 @@ import (
 	"net/url"
 	"os"
 	"strconv"
-	"strings"
 )
 
 // Config holds all application configuration.
 type Config struct {
-	PostgresURL    string
-	BcryptCost     int
-	ServerAddr     string
-	AuditReadToken string
+	PostgresURL string
+	BcryptCost  int
+	ServerAddr  string
 }
 
 // MustLoad loads configuration from environment variables and panics on error.
 func MustLoad() *Config {
-	c := &Config{
-		PostgresURL:    postgresURL(),
-		BcryptCost:     mustInt("BCRYPT_COST", 10),
-		ServerAddr:     getEnv("SERVER_ADDR", ":8080"),
-		AuditReadToken: os.Getenv("AUDIT_READ_TOKEN"),
+	return &Config{
+		PostgresURL: postgresURL(),
+		BcryptCost:  mustInt("BCRYPT_COST", 10),
+		ServerAddr:  getEnv("SERVER_ADDR", ":8080"),
 	}
-	if c.AuditReadToken != "" && (len(c.AuditReadToken) < 32 || strings.IndexFunc(c.AuditReadToken, func(r rune) bool { return r <= 32 || r >= 127 }) >= 0) {
-		panic("AUDIT_READ_TOKEN must contain at least 32 printable ASCII characters without whitespace")
-	}
-	return c
 }
 
 // An explicit URL keeps existing deployments compatible. Separate PG* variables

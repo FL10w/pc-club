@@ -14,17 +14,17 @@ import (
 type TariffRepository interface {
 	CreateTariff(ctx context.Context, db database.DB, t *model.Tariff) (int64, error)
 	GetTariffByID(ctx context.Context, db database.DB, id int64) (*model.Tariff, error)
-	GetActiveTariffsByZone(ctx context.Context, db database.DB, zoneID int64) ([]*model.Tariff, error)
+
 	CreateDiscount(ctx context.Context, db database.DB, d *model.Discount) (int64, error)
 	GetDiscountByCode(ctx context.Context, db database.DB, code string) (*model.Discount, error)
 	GetTariffByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.Tariff, error)
-	ListTariffs(ctx context.Context, db database.DB, filter TariffFilter) ([]*model.Tariff, error)
+	ListTariffs(ctx context.Context, db database.DB, filter TariffFilter) ([]model.Tariff, error)
 	TariffHasSessions(ctx context.Context, db database.DB, id int64) (bool, error)
 	UpdateTariff(ctx context.Context, db database.DB, t *model.Tariff) error
 	DeleteTariff(ctx context.Context, db database.DB, id int64) error
 	GetDiscountByID(ctx context.Context, db database.DB, id int64) (*model.Discount, error)
 	GetDiscountByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.Discount, error)
-	ListDiscounts(ctx context.Context, db database.DB, filter DiscountFilter) ([]*model.Discount, error)
+	ListDiscounts(ctx context.Context, db database.DB, filter DiscountFilter) ([]model.Discount, error)
 	UpdateDiscount(ctx context.Context, db database.DB, d *model.Discount) error
 	DeleteDiscount(ctx context.Context, db database.DB, id int64) error
 }
@@ -48,8 +48,7 @@ const (
 		VALUES ($1, $2, $3, $4, $5) RETURNING tariff_id, zone_id, name, duration_minutes, price, is_active, created_at, updated_at`
 	tariffsSelectByID = `SELECT tariff_id, zone_id, name, duration_minutes, price, is_active, created_at, updated_at
 		FROM tariffs WHERE tariff_id = $1`
-	tariffsByZoneActive = `SELECT tariff_id, zone_id, name, duration_minutes, price, is_active, created_at, updated_at
-		FROM tariffs WHERE zone_id = $1 AND is_active = true`
+
 	tariffsList = `SELECT tariff_id, zone_id, name, duration_minutes, price, is_active, created_at, updated_at
 		FROM tariffs WHERE ($1::bigint IS NULL OR zone_id = $1)
 		AND ($2::boolean IS NULL OR is_active = $2) ORDER BY tariff_id LIMIT $3 OFFSET $4`
@@ -104,23 +103,6 @@ func scanTariff(row pgx.Row) (*model.Tariff, error) {
 	return t, nil
 }
 
-func (r *pgTariffRepository) GetActiveTariffsByZone(ctx context.Context, db database.DB, zoneID int64) ([]*model.Tariff, error) {
-	rows, err := db.Query(ctx, tariffsByZoneActive, zoneID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ts []*model.Tariff
-	for rows.Next() {
-		t := &model.Tariff{}
-		if err := rows.Scan(&t.TariffID, &t.ZoneID, &t.Name, &t.DurationMinutes, &t.Price, &t.IsActive, &t.CreatedAt, &t.UpdatedAt); err != nil {
-			return nil, err
-		}
-		ts = append(ts, t)
-	}
-	return ts, rows.Err()
-}
-
 func (r *pgTariffRepository) CreateDiscount(ctx context.Context, db database.DB, d *model.Discount) (int64, error) {
 	var id int64
 	err := db.QueryRow(ctx, discountsInsert,
@@ -152,21 +134,24 @@ func (r *pgTariffRepository) GetTariffByIDForUpdate(ctx context.Context, db data
 	return scanTariff(db.QueryRow(ctx, tariffsSelectByID+" FOR UPDATE", id))
 }
 
-func (r *pgTariffRepository) ListTariffs(ctx context.Context, db database.DB, filter TariffFilter) ([]*model.Tariff, error) {
+func (r *pgTariffRepository) ListTariffs(ctx context.Context, db database.DB, filter TariffFilter) ([]model.Tariff, error) {
 	rows, err := db.Query(ctx, tariffsList, filter.ZoneID, filter.IsActive, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	tariffs := make([]*model.Tariff, 0)
+	tariffs := make([]model.Tariff, 0)
 	for rows.Next() {
 		tariff, err := scanTariff(rows)
 		if err != nil {
 			return nil, err
 		}
-		tariffs = append(tariffs, tariff)
+		tariffs = append(tariffs, *tariff)
 	}
-	return tariffs, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return tariffs, nil
 }
 
 func (r *pgTariffRepository) TariffHasSessions(ctx context.Context, db database.DB, id int64) (bool, error) {
@@ -203,21 +188,24 @@ func (r *pgTariffRepository) GetDiscountByIDForUpdate(ctx context.Context, db da
 	return scanDiscount(db.QueryRow(ctx, discountsByID+" FOR UPDATE", id))
 }
 
-func (r *pgTariffRepository) ListDiscounts(ctx context.Context, db database.DB, filter DiscountFilter) ([]*model.Discount, error) {
+func (r *pgTariffRepository) ListDiscounts(ctx context.Context, db database.DB, filter DiscountFilter) ([]model.Discount, error) {
 	rows, err := db.Query(ctx, discountsList, filter.ZoneID, filter.IsActive, filter.DiscountType, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	discounts := make([]*model.Discount, 0)
+	discounts := make([]model.Discount, 0)
 	for rows.Next() {
 		discount, err := scanDiscount(rows)
 		if err != nil {
 			return nil, err
 		}
-		discounts = append(discounts, discount)
+		discounts = append(discounts, *discount)
 	}
-	return discounts, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return discounts, nil
 }
 
 func (r *pgTariffRepository) UpdateDiscount(ctx context.Context, db database.DB, d *model.Discount) error {

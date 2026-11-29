@@ -1,5 +1,5 @@
 -- B10: install after create_comp_club.sql and b10_routines.sql.
--- Replaces existing trigger functions in place; no tables or Go algorithms change.
+-- Installs or replaces financial integrity functions and triggers without changing tables.
 -- Run with psql -v ON_ERROR_STOP=1. Reapplying is safe.
 BEGIN;
 SET LOCAL search_path = public, pg_catalog;
@@ -7,7 +7,8 @@ SET LOCAL search_path = public, pg_catalog;
 CREATE OR REPLACE FUNCTION apply_balance_transaction()
 RETURNS TRIGGER
 LANGUAGE plpgsql
-SET search_path = public, pg_catalog
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     v_payment_user_id BIGINT;
@@ -23,13 +24,13 @@ BEGIN
 
     -- All wallet writers serialize on the user, before checking for duplicates.
     -- A BEFORE INSERT side effect must never survive ON CONFLICT DO NOTHING.
-    PERFORM 1 FROM users WHERE user_id = NEW.user_id FOR UPDATE;
+    PERFORM 1 FROM public.users WHERE user_id = NEW.user_id FOR UPDATE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'User % does not exist or has insufficient balance', NEW.user_id
             USING ERRCODE = '23514';
     END IF;
     IF NEW.payment_id IS NOT NULL AND EXISTS (
-        SELECT 1 FROM balance_transactions
+        SELECT 1 FROM public.balance_transactions
          WHERE payment_id = NEW.payment_id
            AND transaction_type = NEW.transaction_type
     ) THEN
@@ -41,7 +42,7 @@ BEGIN
     IF NEW.payment_id IS NOT NULL THEN
         SELECT user_id, purpose, method, status, amount
           INTO v_payment_user_id, v_payment_purpose, v_payment_method, v_payment_status, v_payment_amount
-          FROM payments
+          FROM public.payments
          WHERE payment_id = NEW.payment_id;
 
         IF v_payment_user_id IS DISTINCT FROM NEW.user_id THEN
@@ -72,7 +73,7 @@ BEGIN
                OR v_payment_purpose NOT IN ('session', 'order')
                OR NEW.amount <> v_payment_amount
                OR NOT EXISTS (
-                   SELECT 1 FROM balance_transactions old_tx
+                   SELECT 1 FROM public.balance_transactions old_tx
                     WHERE old_tx.payment_id = NEW.payment_id
                       AND old_tx.transaction_type IN ('session_payment', 'order_payment')
                       AND old_tx.amount = -v_payment_amount
@@ -83,7 +84,7 @@ BEGIN
         END IF;
     END IF;
 
-    UPDATE users
+    UPDATE public.users
        SET balance = balance + NEW.amount,
            updated_at = CURRENT_TIMESTAMP
      WHERE user_id = NEW.user_id
@@ -98,6 +99,8 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+
+REVOKE EXECUTE ON FUNCTION public.apply_balance_transaction() FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION protect_payment_history()
 RETURNS TRIGGER
@@ -145,6 +148,21 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.require_order_read_committed()
+RETURNS VOID
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    -- After waiting on the order lock, the next statement must see newly
+    -- committed items/payments. A fixed snapshot can retain the old rows.
+    IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+        RAISE EXCEPTION 'Order payment and item writes require READ COMMITTED isolation'
+            USING ERRCODE = '0A000', CONSTRAINT = 'order_write_isolation';
+    END IF;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION validate_payment_owner()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -173,12 +191,11 @@ BEGIN
     END IF;
 
     IF NEW.order_id IS NOT NULL THEN
-        SELECT fo.user_id, COALESCE(SUM(oi.quantity * oi.unit_price), 0)::NUMERIC(12,2)
-          INTO v_owner_id, v_expected_amount
-          FROM food_orders fo
-          LEFT JOIN order_items oi ON oi.order_id = fo.order_id
-         WHERE fo.order_id = NEW.order_id
-         GROUP BY fo.user_id;
+        PERFORM public.require_order_read_committed();
+        SELECT user_id INTO v_owner_id FROM food_orders
+         WHERE order_id = NEW.order_id FOR NO KEY UPDATE;
+        SELECT COALESCE(SUM(quantity * unit_price), 0)::NUMERIC(12,2)
+          INTO v_expected_amount FROM order_items WHERE order_id = NEW.order_id;
         IF v_owner_id IS DISTINCT FROM NEW.user_id THEN
             RAISE EXCEPTION 'Payment user does not match order owner'
                 USING ERRCODE = '23514';
@@ -255,11 +272,22 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE TRIGGER trg_apply_balance_transaction
+BEFORE INSERT ON balance_transactions
+FOR EACH ROW EXECUTE FUNCTION apply_balance_transaction();
+
 -- Reuse the existing history guard for DELETE as well as UPDATE.
-DROP TRIGGER IF EXISTS trg_protect_payment_history ON payments;
-CREATE TRIGGER trg_protect_payment_history
+CREATE OR REPLACE TRIGGER trg_protect_payment_history
 BEFORE UPDATE OR DELETE ON payments
 FOR EACH ROW EXECUTE FUNCTION protect_payment_history();
+
+CREATE OR REPLACE TRIGGER trg_validate_payment_owner
+BEFORE INSERT OR UPDATE ON payments
+FOR EACH ROW EXECUTE FUNCTION validate_payment_owner();
+
+CREATE OR REPLACE TRIGGER trg_update_stock_on_order_status
+AFTER UPDATE OF status ON food_orders
+FOR EACH ROW EXECUTE FUNCTION update_stock_on_order_status();
 
 -- Validate the final transaction state, after the ledger INSERT has completed.
 -- Reading NEW.balance here would incorrectly use an intermediate wallet value.

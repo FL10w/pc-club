@@ -56,24 +56,16 @@ type DiscountFilter struct {
 	DiscountType  *string
 }
 
-type DiscountUseCase interface {
-	CreateDiscount(context.Context, database.DB, CreateDiscountInput) (*model.Discount, error)
-	GetDiscount(context.Context, database.DB, int64) (*model.Discount, error)
-	ListDiscounts(context.Context, database.DB, DiscountFilter) ([]model.Discount, error)
-	UpdateDiscount(context.Context, database.DB, int64, UpdateDiscountInput) (*model.Discount, error)
-	DeleteDiscount(context.Context, database.DB, int64) error
-}
-
-type discountService struct {
+type DiscountService struct {
 	tariffRepo repository.TariffRepository
 	zoneRepo   repository.ZoneRepository
 }
 
-func NewDiscountUseCase(tariffRepo repository.TariffRepository, zoneRepo repository.ZoneRepository) DiscountUseCase {
-	return &discountService{tariffRepo: tariffRepo, zoneRepo: zoneRepo}
+func NewDiscountService(tariffRepo repository.TariffRepository, zoneRepo repository.ZoneRepository) *DiscountService {
+	return &DiscountService{tariffRepo: tariffRepo, zoneRepo: zoneRepo}
 }
 
-func (s *discountService) CreateDiscount(ctx context.Context, db database.DB, input CreateDiscountInput) (*model.Discount, error) {
+func (s *DiscountService) CreateDiscount(ctx context.Context, db database.DB, input CreateDiscountInput) (*model.Discount, error) {
 	value, err := pricingValue(input.Value, false)
 	if err != nil {
 		return nil, ErrInvalidDiscountData
@@ -95,7 +87,7 @@ func (s *discountService) CreateDiscount(ctx context.Context, db database.DB, in
 	return d, nil
 }
 
-func (s *discountService) GetDiscount(ctx context.Context, db database.DB, id int64) (*model.Discount, error) {
+func (s *DiscountService) GetDiscount(ctx context.Context, db database.DB, id int64) (*model.Discount, error) {
 	if id <= 0 {
 		return nil, ErrInvalidDiscountID
 	}
@@ -103,25 +95,17 @@ func (s *discountService) GetDiscount(ctx context.Context, db database.DB, id in
 	return d, discountError(err)
 }
 
-func (s *discountService) ListDiscounts(ctx context.Context, db database.DB, filter DiscountFilter) ([]model.Discount, error) {
+func (s *DiscountService) ListDiscounts(ctx context.Context, db database.DB, filter DiscountFilter) ([]model.Discount, error) {
 	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
 		return nil, ErrInvalidPagination
 	}
 	if (filter.ZoneID != nil && *filter.ZoneID <= 0) || (filter.DiscountType != nil && !validDiscountType(*filter.DiscountType)) {
 		return nil, ErrInvalidDiscountFilter
 	}
-	rows, err := s.tariffRepo.ListDiscounts(ctx, db, repository.DiscountFilter{Limit: filter.Limit, Offset: filter.Offset, ZoneID: filter.ZoneID, IsActive: filter.IsActive, DiscountType: filter.DiscountType})
-	if err != nil {
-		return nil, err
-	}
-	result := make([]model.Discount, 0, len(rows))
-	for _, row := range rows {
-		result = append(result, *row)
-	}
-	return result, nil
+	return s.tariffRepo.ListDiscounts(ctx, db, repository.DiscountFilter{Limit: filter.Limit, Offset: filter.Offset, ZoneID: filter.ZoneID, IsActive: filter.IsActive, DiscountType: filter.DiscountType})
 }
 
-func (s *discountService) UpdateDiscount(ctx context.Context, db database.DB, id int64, input UpdateDiscountInput) (*model.Discount, error) {
+func (s *DiscountService) UpdateDiscount(ctx context.Context, db database.DB, id int64, input UpdateDiscountInput) (*model.Discount, error) {
 	if id <= 0 {
 		return nil, ErrInvalidDiscountID
 	}
@@ -155,7 +139,7 @@ func (s *discountService) UpdateDiscount(ctx context.Context, db database.DB, id
 	return d, nil
 }
 
-func (s *discountService) DeleteDiscount(ctx context.Context, db database.DB, id int64) error {
+func (s *DiscountService) DeleteDiscount(ctx context.Context, db database.DB, id int64) error {
 	if id <= 0 {
 		return ErrInvalidDiscountID
 	}

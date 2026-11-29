@@ -2,11 +2,9 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/mail"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"myproject/internal/database"
@@ -24,6 +22,8 @@ var (
 	ErrUsernameTaken      = errors.New("имя пользователя уже занято")
 	ErrEmailTaken         = errors.New("email уже зарегистрирован")
 	ErrInvalidUserID      = errors.New("ID пользователя должен быть положительным числом")
+	ErrInvalidUserStatus  = errors.New("status must be active or blocked")
+	ErrInvalidUserSearch  = errors.New("search must contain 1 to 50 characters of valid UTF-8 without NUL")
 	ErrUserHasRelations   = errors.New("нельзя удалить пользователя со связанными записями; его можно заблокировать")
 )
 
@@ -36,31 +36,22 @@ type UpdateUserInput struct {
 	Status   *string `json:"status"`
 }
 
-// UserUseCase defines user business logic.
-type UserUseCase interface {
-	CreateUser(ctx context.Context, db database.DB, username, email, password string) (*model.User, error)
-	GetUser(ctx context.Context, db database.DB, id int64) (*model.User, error)
-	ListUsers(ctx context.Context, db database.DB, limit, offset int) ([]model.User, error)
-	UpdateUser(ctx context.Context, db database.DB, id int64, input UpdateUserInput) (*model.User, error)
-	DeleteUser(ctx context.Context, db database.DB, id int64) error
-	GetBalance(ctx context.Context, db database.DB, id int64) (float64, error)
-	Login(ctx context.Context, db database.DB, username, password string) (*model.User, error)
+type UserFilter struct {
+	Limit, Offset int
+	Status        *string
+	Search        *string
 }
 
-type userService struct {
+type UserService struct {
 	userRepo   repository.UserRepository
-	auditRepo  repository.AuditRepository
 	bcryptCost int
 }
 
-func NewUserUseCase(userRepo repository.UserRepository, auditRepo repository.AuditRepository, bcryptCost int) UserUseCase {
-	return &userService{userRepo: userRepo, auditRepo: auditRepo, bcryptCost: bcryptCost}
+func NewUserService(userRepo repository.UserRepository, bcryptCost int) *UserService {
+	return &UserService{userRepo: userRepo, bcryptCost: bcryptCost}
 }
 
-// CreateUser registers a user and writes an audit entry in the same
-// transaction, mirroring the entity_name/operation conventions of the
-// database write_audit_log triggers.
-func (s *userService) CreateUser(ctx context.Context, db database.DB, username, email, password string) (*model.User, error) {
+func (s *UserService) CreateUser(ctx context.Context, db database.DB, username, email, password string) (*model.User, error) {
 	username = strings.TrimSpace(username)
 	email = strings.TrimSpace(email)
 
@@ -92,29 +83,13 @@ func (s *userService) CreateUser(ctx context.Context, db database.DB, username, 
 	}
 	user.UserID = id
 
-	// The password hash is deliberately excluded from the audit payload.
-	if err := s.auditRepo.Log(ctx, tx, &model.AuditLog{
-		EntityName: "users",
-		EntityID:   id,
-		Operation:  "INSERT",
-		NewData: marshalAuditData(map[string]any{
-			"user_id":  id,
-			"username": user.Username,
-			"email":    user.Email,
-			"status":   user.Status,
-		}),
-		ChangedAt: time.Now().UTC(),
-	}); err != nil {
-		return nil, err
-	}
-
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return user, nil
 }
 
-func (s *userService) GetUser(ctx context.Context, db database.DB, id int64) (*model.User, error) {
+func (s *UserService) GetUser(ctx context.Context, db database.DB, id int64) (*model.User, error) {
 	if id <= 0 {
 		return nil, ErrInvalidUserID
 	}
@@ -122,14 +97,24 @@ func (s *userService) GetUser(ctx context.Context, db database.DB, id int64) (*m
 	return user, userError(err)
 }
 
-func (s *userService) ListUsers(ctx context.Context, db database.DB, limit, offset int) ([]model.User, error) {
-	if limit < 1 || limit > 100 || offset < 0 {
+func (s *UserService) ListUsers(ctx context.Context, db database.DB, filter UserFilter) ([]model.User, error) {
+	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
 		return nil, ErrInvalidCredentials
 	}
-	return s.userRepo.List(ctx, db, limit, offset)
+	if filter.Status != nil && *filter.Status != "active" && *filter.Status != "blocked" {
+		return nil, ErrInvalidUserStatus
+	}
+	if filter.Search != nil {
+		search := strings.TrimSpace(*filter.Search)
+		if !validUsername(*filter.Search) || search == "" {
+			return nil, ErrInvalidUserSearch
+		}
+		filter.Search = &search
+	}
+	return s.userRepo.List(ctx, db, repository.UserFilter(filter))
 }
 
-func (s *userService) GetBalance(ctx context.Context, db database.DB, id int64) (float64, error) {
+func (s *UserService) GetBalance(ctx context.Context, db database.DB, id int64) (float64, error) {
 	user, err := s.GetUser(ctx, db, id)
 	if err != nil {
 		return 0, err
@@ -137,7 +122,7 @@ func (s *userService) GetBalance(ctx context.Context, db database.DB, id int64) 
 	return user.Balance, nil
 }
 
-func (s *userService) UpdateUser(ctx context.Context, db database.DB, id int64, input UpdateUserInput) (*model.User, error) {
+func (s *UserService) UpdateUser(ctx context.Context, db database.DB, id int64, input UpdateUserInput) (*model.User, error) {
 	if id <= 0 {
 		return nil, ErrInvalidUserID
 	}
@@ -177,7 +162,7 @@ func (s *userService) UpdateUser(ctx context.Context, db database.DB, id int64, 
 	if err != nil {
 		return nil, userError(err)
 	}
-	oldData := userAuditData(user)
+
 	if input.Username != nil {
 		user.Username = strings.TrimSpace(*input.Username)
 	}
@@ -193,23 +178,14 @@ func (s *userService) UpdateUser(ctx context.Context, db database.DB, id int64, 
 	if err := s.userRepo.Update(ctx, tx, user); err != nil {
 		return nil, userError(err)
 	}
-	if err := s.auditRepo.Log(ctx, tx, &model.AuditLog{
-		EntityName: "users",
-		EntityID:   id,
-		Operation:  "UPDATE",
-		OldData:    oldData,
-		NewData:    userAuditData(user),
-		ChangedAt:  time.Now().UTC(),
-	}); err != nil {
-		return nil, err
-	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return nil, userError(err)
 	}
 	return user, nil
 }
 
-func (s *userService) DeleteUser(ctx context.Context, db database.DB, id int64) error {
+func (s *UserService) DeleteUser(ctx context.Context, db database.DB, id int64) error {
 	if id <= 0 {
 		return ErrInvalidUserID
 	}
@@ -219,22 +195,13 @@ func (s *userService) DeleteUser(ctx context.Context, db database.DB, id int64) 
 	}
 	defer tx.Rollback(ctx)
 
-	user, err := s.userRepo.GetByIDForUpdate(ctx, tx, id)
-	if err != nil {
+	if _, err := s.userRepo.GetByIDForUpdate(ctx, tx, id); err != nil {
 		return userError(err)
 	}
 	if err := s.userRepo.Delete(ctx, tx, id); err != nil {
 		return userError(err)
 	}
-	if err := s.auditRepo.Log(ctx, tx, &model.AuditLog{
-		EntityName: "users",
-		EntityID:   id,
-		Operation:  "DELETE",
-		OldData:    userAuditData(user),
-		ChangedAt:  time.Now().UTC(),
-	}); err != nil {
-		return err
-	}
+
 	return userError(tx.Commit(ctx))
 }
 
@@ -276,18 +243,7 @@ func userError(err error) error {
 	return err
 }
 
-// Audit snapshots never include a password or its hash.
-func userAuditData(user *model.User) string {
-	return marshalAuditData(map[string]any{
-		"user_id":  user.UserID,
-		"username": user.Username,
-		"email":    user.Email,
-		"balance":  user.Balance,
-		"status":   user.Status,
-	})
-}
-
-func (s *userService) Login(ctx context.Context, db database.DB, username, password string) (*model.User, error) {
+func (s *UserService) Login(ctx context.Context, db database.DB, username, password string) (*model.User, error) {
 	user, err := s.userRepo.GetByUsername(ctx, db, username)
 	if err != nil {
 		return nil, ErrInvalidCredentials
@@ -296,14 +252,4 @@ func (s *userService) Login(ctx context.Context, db database.DB, username, passw
 		return nil, ErrInvalidCredentials
 	}
 	return user, nil
-}
-
-// marshalAuditData serialises an audit payload; on failure (not expected
-// for maps of primitives) an empty string is stored as NULL.
-func marshalAuditData(v any) string {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return ""
-	}
-	return string(b)
 }

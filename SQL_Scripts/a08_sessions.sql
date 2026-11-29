@@ -156,8 +156,7 @@ END;
 $$;
 
 -- Include ended_at so an UPDATE of the end time alone is checked too.
-DROP TRIGGER IF EXISTS trg_validate_session_status_change ON public.sessions;
-CREATE TRIGGER trg_validate_session_status_change
+CREATE OR REPLACE TRIGGER trg_validate_session_status_change
 BEFORE UPDATE OF status, ended_at ON public.sessions
 FOR EACH ROW EXECUTE FUNCTION public.validate_session_status_change();
 

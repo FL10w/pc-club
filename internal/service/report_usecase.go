@@ -17,16 +17,10 @@ type ReportFilter struct {
 	Limit, Offset int
 }
 
-type ReportUseCase interface {
-	ZoneUtilization(context.Context, database.DB, ReportFilter) ([]model.ZoneUtilizationRow, error)
-	ReservationTrends(context.Context, database.DB, ReportFilter) ([]model.ReservationTrendRow, error)
-	TariffUsage(context.Context, database.DB, ReportFilter) ([]model.TariffUsageRow, error)
-}
+type ReportService struct{ repo repository.ReportRepository }
 
-type reportService struct{ repo repository.ReportRepository }
-
-func NewReportUseCase(repo repository.ReportRepository) ReportUseCase {
-	return &reportService{repo: repo}
+func NewReportService(repo repository.ReportRepository) *ReportService {
+	return &ReportService{repo: repo}
 }
 
 func validatedReportFilter(f ReportFilter) (repository.ReportFilter, error) {
@@ -41,7 +35,7 @@ func validatedReportFilter(f ReportFilter) (repository.ReportFilter, error) {
 	return repository.ReportFilter{From: f.From, To: f.To, Limit: f.Limit, Offset: f.Offset}, nil
 }
 
-func (s *reportService) ZoneUtilization(ctx context.Context, db database.DB, f ReportFilter) ([]model.ZoneUtilizationRow, error) {
+func (s *ReportService) ZoneUtilization(ctx context.Context, db database.DB, f ReportFilter) ([]model.ZoneUtilizationRow, error) {
 	filter, err := validatedReportFilter(f)
 	if err != nil {
 		return nil, err
@@ -52,7 +46,7 @@ func (s *reportService) ZoneUtilization(ctx context.Context, db database.DB, f R
 	}
 	return rows, err
 }
-func (s *reportService) ReservationTrends(ctx context.Context, db database.DB, f ReportFilter) ([]model.ReservationTrendRow, error) {
+func (s *ReportService) ReservationTrends(ctx context.Context, db database.DB, f ReportFilter) ([]model.ReservationTrendRow, error) {
 	filter, err := validatedReportFilter(f)
 	if err != nil {
 		return nil, err
@@ -63,7 +57,7 @@ func (s *reportService) ReservationTrends(ctx context.Context, db database.DB, f
 	}
 	return rows, err
 }
-func (s *reportService) TariffUsage(ctx context.Context, db database.DB, f ReportFilter) ([]model.TariffUsageRow, error) {
+func (s *ReportService) TariffUsage(ctx context.Context, db database.DB, f ReportFilter) ([]model.TariffUsageRow, error) {
 	filter, err := validatedReportFilter(f)
 	if err != nil {
 		return nil, err

@@ -5,7 +5,6 @@ import (
 
 	"myproject/internal/database"
 	"myproject/internal/model"
-	"myproject/internal/money"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -15,17 +14,22 @@ type UserRepository interface {
 	Create(ctx context.Context, db database.DB, u *model.User) (int64, error)
 	GetByID(ctx context.Context, db database.DB, id int64) (*model.User, error)
 	GetByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.User, error)
-	List(ctx context.Context, db database.DB, limit, offset int) ([]model.User, error)
+	List(ctx context.Context, db database.DB, filter UserFilter) ([]model.User, error)
 	GetByUsername(ctx context.Context, db database.DB, username string) (*model.User, error)
-	GetByEmail(ctx context.Context, db database.DB, email string) (*model.User, error)
+
 	Update(ctx context.Context, db database.DB, u *model.User) error
 	Delete(ctx context.Context, db database.DB, id int64) error
-	UpdateBalance(ctx context.Context, db database.DB, id int64, balance float64) error
+}
+
+type UserFilter struct {
+	Limit, Offset int
+	Status        *string
+	Search        *string
 }
 
 const usersInsert = `
-	INSERT INTO users (username, email, password_hash, balance, status)
-	VALUES ($1, $2, $3, $4, $5)
+	INSERT INTO users (username, email, password_hash, status)
+	VALUES ($1, $2, $3, $4)
 	RETURNING user_id, username, email, password_hash, balance, status, created_at, updated_at
 `
 
@@ -35,13 +39,10 @@ const usersSelectByID = `SELECT user_id, username, email, password_hash, balance
 const usersSelectByUsername = `SELECT user_id, username, email, password_hash, balance, status, created_at, updated_at
 	FROM users WHERE username = $1`
 
-const usersSelectByEmail = `SELECT user_id, username, email, password_hash, balance, status, created_at, updated_at
-	FROM users WHERE email = $1`
-
-const usersUpdateBalance = `UPDATE users SET balance = $1 WHERE user_id = $2`
-
 const usersList = `SELECT user_id, username, email, password_hash, balance, status, created_at, updated_at
-	FROM users ORDER BY user_id LIMIT $1 OFFSET $2`
+	FROM users WHERE ($1::text IS NULL OR status = $1)
+	AND ($2::text IS NULL OR strpos(lower(username), lower($2)) > 0)
+	ORDER BY user_id LIMIT $3 OFFSET $4`
 
 // Profile updates deliberately leave balance unchanged. Balance is maintained
 // by the balance_transactions trigger, not by user CRUD.
@@ -61,7 +62,7 @@ func NewUserRepository() UserRepository {
 func (r *pgUserRepository) Create(ctx context.Context, db database.DB, u *model.User) (int64, error) {
 	var id int64
 	err := db.QueryRow(ctx, usersInsert,
-		u.Username, u.Email, u.PasswordHash, u.Balance, u.Status).Scan(
+		u.Username, u.Email, u.PasswordHash, u.Status).Scan(
 		&id, &u.Username, &u.Email, &u.PasswordHash, &u.Balance,
 		&u.Status, &u.CreatedAt, &u.UpdatedAt,
 	)
@@ -91,8 +92,8 @@ func (r *pgUserRepository) GetByIDForUpdate(ctx context.Context, db database.DB,
 	return u, err
 }
 
-func (r *pgUserRepository) List(ctx context.Context, db database.DB, limit, offset int) ([]model.User, error) {
-	rows, err := db.Query(ctx, usersList, limit, offset)
+func (r *pgUserRepository) List(ctx context.Context, db database.DB, filter UserFilter) ([]model.User, error) {
+	rows, err := db.Query(ctx, usersList, filter.Status, filter.Search, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err
 	}
@@ -131,30 +132,9 @@ func scanUser(row pgx.Row, u *model.User) error {
 }
 
 func (r *pgUserRepository) GetByUsername(ctx context.Context, db database.DB, username string) (*model.User, error) {
-	return r.get(ctx, db, username)
-}
-
-func (r *pgUserRepository) GetByEmail(ctx context.Context, db database.DB, email string) (*model.User, error) {
-	return r.getByColumn(ctx, db, usersSelectByEmail, email)
-}
-
-func (r *pgUserRepository) get(ctx context.Context, db database.DB, value string) (*model.User, error) {
-	return r.getByColumn(ctx, db, usersSelectByUsername, value)
-}
-
-func (r *pgUserRepository) getByColumn(ctx context.Context, db database.DB, query, value string) (*model.User, error) {
 	u := &model.User{}
-	err := db.QueryRow(ctx, query, value).Scan(
-		&u.UserID, &u.Username, &u.Email, &u.PasswordHash, &u.Balance,
-		&u.Status, &u.CreatedAt, &u.UpdatedAt,
-	)
-	if err != nil {
+	if err := scanUser(db.QueryRow(ctx, usersSelectByUsername, username), u); err != nil {
 		return nil, err
 	}
 	return u, nil
-}
-
-func (r *pgUserRepository) UpdateBalance(ctx context.Context, db database.DB, id int64, balance float64) error {
-	_, err := db.Exec(ctx, usersUpdateBalance, money.Format(balance), id)
-	return err
 }

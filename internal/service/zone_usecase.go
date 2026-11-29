@@ -36,21 +36,18 @@ type UpdateZoneInput struct {
 	IsActive       *bool
 }
 
-type ZoneUseCase interface {
-	CreateZone(ctx context.Context, db database.DB, input CreateZoneInput) (*model.Zone, error)
-	ListZones(ctx context.Context, db database.DB, limit, offset int) ([]model.Zone, error)
-	GetZone(ctx context.Context, db database.DB, id int64) (*model.Zone, error)
-	UpdateZone(ctx context.Context, db database.DB, id int64, input UpdateZoneInput) (*model.Zone, error)
-	DeleteZone(ctx context.Context, db database.DB, id int64) error
+type ZoneFilter struct {
+	Limit, Offset int
+	IsActive      *bool
 }
 
-type zoneService struct{ zoneRepo repository.ZoneRepository }
+type ZoneService struct{ zoneRepo repository.ZoneRepository }
 
-func NewZoneUseCase(zoneRepo repository.ZoneRepository) ZoneUseCase {
-	return &zoneService{zoneRepo: zoneRepo}
+func NewZoneService(zoneRepo repository.ZoneRepository) *ZoneService {
+	return &ZoneService{zoneRepo: zoneRepo}
 }
 
-func (s *zoneService) CreateZone(ctx context.Context, db database.DB, input CreateZoneInput) (*model.Zone, error) {
+func (s *ZoneService) CreateZone(ctx context.Context, db database.DB, input CreateZoneInput) (*model.Zone, error) {
 	zone := &model.Zone{Name: strings.TrimSpace(input.Name), IsActive: true}
 	if input.Description != nil {
 		zone.Description = sql.NullString{String: *input.Description, Valid: true}
@@ -69,22 +66,14 @@ func (s *zoneService) CreateZone(ctx context.Context, db database.DB, input Crea
 	return zone, nil
 }
 
-func (s *zoneService) ListZones(ctx context.Context, db database.DB, limit, offset int) ([]model.Zone, error) {
-	if limit < 1 || limit > 100 || offset < 0 {
+func (s *ZoneService) ListZones(ctx context.Context, db database.DB, filter ZoneFilter) ([]model.Zone, error) {
+	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
 		return nil, ErrInvalidPagination
 	}
-	zones, err := s.zoneRepo.ListZones(ctx, db, limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]model.Zone, 0, len(zones))
-	for _, zone := range zones {
-		result = append(result, *zone)
-	}
-	return result, nil
+	return s.zoneRepo.ListZones(ctx, db, repository.ZoneFilter(filter))
 }
 
-func (s *zoneService) GetZone(ctx context.Context, db database.DB, id int64) (*model.Zone, error) {
+func (s *ZoneService) GetZone(ctx context.Context, db database.DB, id int64) (*model.Zone, error) {
 	if id <= 0 {
 		return nil, ErrInvalidZoneID
 	}
@@ -92,7 +81,7 @@ func (s *zoneService) GetZone(ctx context.Context, db database.DB, id int64) (*m
 	return zone, zoneError(err)
 }
 
-func (s *zoneService) UpdateZone(ctx context.Context, db database.DB, id int64, input UpdateZoneInput) (*model.Zone, error) {
+func (s *ZoneService) UpdateZone(ctx context.Context, db database.DB, id int64, input UpdateZoneInput) (*model.Zone, error) {
 	if id <= 0 {
 		return nil, ErrInvalidZoneID
 	}
@@ -134,7 +123,7 @@ func (s *zoneService) UpdateZone(ctx context.Context, db database.DB, id int64, 
 	return zone, nil
 }
 
-func (s *zoneService) DeleteZone(ctx context.Context, db database.DB, id int64) error {
+func (s *ZoneService) DeleteZone(ctx context.Context, db database.DB, id int64) error {
 	if id <= 0 {
 		return ErrInvalidZoneID
 	}

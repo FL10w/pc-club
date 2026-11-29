@@ -39,46 +39,34 @@ var (
 	ErrReservationNotApplicable = errors.New("бронирование не подходит по владельцу, месту, времени или статусу")
 )
 
-// SessionUseCase orchestrates session reservation and start.
-type SessionUseCase interface {
-	StartSession(ctx context.Context, db database.DB, userID, placeID, tariffID int64, durationMinutes int, discountCode, paymentMethod string) (*model.Session, error)
-	StartSessionWithReservation(ctx context.Context, db database.DB, userID, placeID, tariffID int64, durationMinutes int, discountCode, paymentMethod string, reservationID int64) (*model.Session, error)
-	GetSession(ctx context.Context, db database.DB, sessionID int64) (*model.Session, error)
-	ListSessions(ctx context.Context, db database.DB, filter SessionFilter) ([]model.Session, error)
-	CompleteSession(ctx context.Context, db database.DB, sessionID int64) error
-}
-
 type SessionFilter struct {
 	Limit, Offset                            int
 	UserID, PlaceID, TariffID, ReservationID *int64
 	Status                                   *string
 }
 
-type sessionUseCase struct {
+type SessionService struct {
 	sessionRepo     repository.SessionRepository
 	userRepo        repository.UserRepository
 	tariffRepo      repository.TariffRepository
 	zoneRepo        repository.ZoneRepository
 	moneyRepo       repository.MoneyRepository
-	auditRepo       repository.AuditRepository
 	reservationRepo repository.ReservationRepository
 }
 
-func NewSessionUseCase(
+func NewSessionService(
 	sessionRepo repository.SessionRepository,
 	userRepo repository.UserRepository,
 	tariffRepo repository.TariffRepository,
 	zoneRepo repository.ZoneRepository,
 	moneyRepo repository.MoneyRepository,
-	auditRepo repository.AuditRepository,
-) SessionUseCase {
-	return &sessionUseCase{
+) *SessionService {
+	return &SessionService{
 		sessionRepo:     sessionRepo,
 		userRepo:        userRepo,
 		tariffRepo:      tariffRepo,
 		zoneRepo:        zoneRepo,
 		moneyRepo:       moneyRepo,
-		auditRepo:       auditRepo,
 		reservationRepo: repository.NewReservationRepository(sessionRepo),
 	}
 }
@@ -87,7 +75,7 @@ func NewSessionUseCase(
 // inside one transaction. The schema enforces (via deferred constraint
 // triggers) that an active session has a succeeded payment, so all writes
 // must commit together.
-func (s *sessionUseCase) StartSession(
+func (s *SessionService) StartSession(
 	ctx context.Context,
 	db database.DB,
 	userID, placeID, tariffID int64,
@@ -102,7 +90,7 @@ func (s *sessionUseCase) StartSession(
 
 // StartSessionWithReservation adds a booking to the existing financial flow.
 // The original StartSession remains available for walk-in clients.
-func (s *sessionUseCase) StartSessionWithReservation(ctx context.Context, db database.DB, userID, placeID, tariffID int64, durationMinutes int, discountCode, paymentMethod string, reservationID int64) (*model.Session, error) {
+func (s *SessionService) StartSessionWithReservation(ctx context.Context, db database.DB, userID, placeID, tariffID int64, durationMinutes int, discountCode, paymentMethod string, reservationID int64) (*model.Session, error) {
 	if reservationID <= 0 {
 		return nil, ErrInvalidReservationID
 	}
@@ -112,7 +100,7 @@ func (s *sessionUseCase) StartSessionWithReservation(ctx context.Context, db dat
 	})
 }
 
-func (s *sessionUseCase) startSession(ctx context.Context, db database.DB, userID, placeID, tariffID int64, durationMinutes int, discountCode, paymentMethod string, reservationID *int64) (*model.Session, error) {
+func (s *SessionService) startSession(ctx context.Context, db database.DB, userID, placeID, tariffID int64, durationMinutes int, discountCode, paymentMethod string, reservationID *int64) (*model.Session, error) {
 	switch paymentMethod {
 	case "cash", "card", "balance":
 	default:
@@ -322,33 +310,13 @@ func (s *sessionUseCase) startSession(ctx context.Context, db database.DB, userI
 		}
 	}
 
-	if err := s.auditRepo.Log(ctx, tx, &model.AuditLog{
-		EntityName: "sessions",
-		EntityID:   sessionID,
-		Operation:  "INSERT",
-		NewData: marshalAuditData(map[string]any{
-			"session_id":       sessionID,
-			"payment_id":       paymentID,
-			"user_id":          userID,
-			"place_id":         placeID,
-			"tariff_id":        tariffID,
-			"duration_minutes": durationMinutes,
-			"total_price":      totalPrice,
-			"payment_method":   paymentMethod,
-		}),
-		ActorUserID: sql.NullInt64{Int64: userID, Valid: true},
-		ChangedAt:   time.Now().UTC(),
-	}); err != nil {
-		return nil, err
-	}
-
 	if err := tx.Commit(ctx); err != nil {
 		return nil, sessionStartError(err)
 	}
 	return sess, nil
 }
 
-func (s *sessionUseCase) GetSession(ctx context.Context, db database.DB, sessionID int64) (*model.Session, error) {
+func (s *SessionService) GetSession(ctx context.Context, db database.DB, sessionID int64) (*model.Session, error) {
 	if sessionID <= 0 {
 		return nil, ErrInvalidSessionID
 	}
@@ -359,7 +327,7 @@ func (s *sessionUseCase) GetSession(ctx context.Context, db database.DB, session
 	return session, err
 }
 
-func (s *sessionUseCase) ListSessions(ctx context.Context, db database.DB, filter SessionFilter) ([]model.Session, error) {
+func (s *SessionService) ListSessions(ctx context.Context, db database.DB, filter SessionFilter) ([]model.Session, error) {
 	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
 		return nil, ErrInvalidPagination
 	}
@@ -385,14 +353,14 @@ func (s *sessionUseCase) ListSessions(ctx context.Context, db database.DB, filte
 // Repeating a successful completion is a read-only success; it never charges
 // again, changes ended_at or creates another audit event. A08 SQL synchronizes
 // the linked reservation as part of the same UPDATE.
-func (s *sessionUseCase) CompleteSession(ctx context.Context, db database.DB, sessionID int64) error {
+func (s *SessionService) CompleteSession(ctx context.Context, db database.DB, sessionID int64) error {
 	_, err := retryTransaction(ctx, func() (struct{}, error) {
 		return struct{}{}, sessionStartError(s.completeSession(ctx, db, sessionID))
 	})
 	return err
 }
 
-func (s *sessionUseCase) completeSession(ctx context.Context, db database.DB, sessionID int64) error {
+func (s *SessionService) completeSession(ctx context.Context, db database.DB, sessionID int64) error {
 	if sessionID <= 0 {
 		return ErrInvalidSessionID
 	}
@@ -440,29 +408,11 @@ func (s *sessionUseCase) completeSession(ctx context.Context, db database.DB, se
 		return ErrSessionConflict
 	}
 
-	actorID, err := s.sessionRepo.CompleteSession(ctx, tx, sessionID, endedAt)
-	if err != nil {
+	if _, err := s.sessionRepo.CompleteSession(ctx, tx, sessionID, endedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrSessionNotActive
 		}
 		return sessionStartError(err)
-	}
-
-	if err := s.auditRepo.Log(ctx, tx, &model.AuditLog{
-		EntityName: "sessions",
-		EntityID:   sessionID,
-		Operation:  "UPDATE",
-		OldData: marshalAuditData(map[string]any{
-			"status": "active",
-		}),
-		NewData: marshalAuditData(map[string]any{
-			"status":   "completed",
-			"ended_at": endedAt,
-		}),
-		ActorUserID: sql.NullInt64{Int64: actorID, Valid: true},
-		ChangedAt:   endedAt,
-	}); err != nil {
-		return err
 	}
 
 	return sessionStartError(tx.Commit(ctx))

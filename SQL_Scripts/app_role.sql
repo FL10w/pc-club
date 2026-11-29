@@ -49,17 +49,32 @@ REVOKE ALL ON SCHEMA public FROM pcclub_app;
 GRANT USAGE ON SCHEMA public TO pcclub_app;
 
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM pcclub_app;
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO pcclub_app;
-GRANT INSERT, UPDATE, DELETE ON public.users, public.zones, public.places,
+GRANT SELECT ON public.users, public.zones, public.places, public.devices,
+    public.tariffs, public.discounts, public.reservations, public.sessions,
+    public.products, public.food_orders, public.order_items, public.payments,
+    public.balance_transactions TO pcclub_app;
+GRANT INSERT (username, email, password_hash, status),
+      UPDATE (username, email, password_hash, status), DELETE ON public.users TO pcclub_app;
+GRANT INSERT, UPDATE, DELETE ON public.zones, public.places,
     public.devices, public.tariffs, public.discounts, public.products,
     public.order_items TO pcclub_app;
 GRANT INSERT, UPDATE ON public.reservations, public.sessions,
     public.food_orders TO pcclub_app;
-GRANT INSERT ON public.payments, public.balance_transactions,
-    public.audit_log TO pcclub_app;
+GRANT INSERT ON public.payments, public.balance_transactions TO pcclub_app;
 
+-- The owner can correct balances; the application's ledger writes must
+-- correspond to its supported payment operations and pass the ledger triggers.
+ALTER TABLE public.balance_transactions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS app_read_ledger ON public.balance_transactions;
+CREATE POLICY app_read_ledger ON public.balance_transactions
+    FOR SELECT TO pcclub_app USING (true);
+DROP POLICY IF EXISTS app_write_payment_ledger ON public.balance_transactions;
+CREATE POLICY app_write_payment_ledger ON public.balance_transactions
+    FOR INSERT TO pcclub_app
+    WITH CHECK (transaction_type IN ('topup', 'session_payment', 'order_payment'));
+
+-- Identity defaults do not require independent sequence privileges.
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM pcclub_app;
-GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO pcclub_app;
 
 -- Balance corrections are an administrative SQL operation, not an API method.
 -- PUBLIC execute would otherwise let any login invoke the procedure directly.

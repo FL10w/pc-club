@@ -5,7 +5,7 @@
 -- See docs/postgresql-performance.md. Never disable planner scan methods.
 BEGIN READ ONLY;
 
--- The complete projection used by GET /api/audit (both financial entities).
+-- Administrator's financial audit page (both financial entities).
 EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
 SELECT audit_id, entity_name, entity_id, operation,
        financial_audit_data(entity_name, old_data),
@@ -15,7 +15,7 @@ WHERE entity_name IN ('payments', 'balance_transactions')
   AND ('' = '' OR entity_name = '')
 ORDER BY changed_at DESC, audit_id DESC LIMIT 50 OFFSET 0;
 
--- The same API page with one entity selected.
+-- The same audit page with one entity selected.
 EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
 SELECT audit_id, entity_name, entity_id, operation,
        financial_audit_data(entity_name, old_data),

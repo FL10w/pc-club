@@ -37,7 +37,6 @@ services:
       PGSSLMODE: disable
       SERVER_ADDR: ":8080"
       BCRYPT_COST: ${BCRYPT_COST:-10}
-      AUDIT_READ_TOKEN: ${AUDIT_READ_TOKEN:-}
     ports:
       - "127.0.0.1:${APP_PORT:-8080}:8080"
     volumes:

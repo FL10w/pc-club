@@ -47,24 +47,16 @@ type TariffFilter struct {
 	IsActive      *bool
 }
 
-type TariffUseCase interface {
-	CreateTariff(context.Context, database.DB, CreateTariffInput) (*model.Tariff, error)
-	GetTariff(context.Context, database.DB, int64) (*model.Tariff, error)
-	ListTariffs(context.Context, database.DB, TariffFilter) ([]model.Tariff, error)
-	UpdateTariff(context.Context, database.DB, int64, UpdateTariffInput) (*model.Tariff, error)
-	DeleteTariff(context.Context, database.DB, int64) error
-}
-
-type tariffService struct {
+type TariffService struct {
 	tariffRepo repository.TariffRepository
 	zoneRepo   repository.ZoneRepository
 }
 
-func NewTariffUseCase(tariffRepo repository.TariffRepository, zoneRepo repository.ZoneRepository) TariffUseCase {
-	return &tariffService{tariffRepo: tariffRepo, zoneRepo: zoneRepo}
+func NewTariffService(tariffRepo repository.TariffRepository, zoneRepo repository.ZoneRepository) *TariffService {
+	return &TariffService{tariffRepo: tariffRepo, zoneRepo: zoneRepo}
 }
 
-func (s *tariffService) CreateTariff(ctx context.Context, db database.DB, input CreateTariffInput) (*model.Tariff, error) {
+func (s *TariffService) CreateTariff(ctx context.Context, db database.DB, input CreateTariffInput) (*model.Tariff, error) {
 	price, err := pricingValue(input.Price, false)
 	if err != nil {
 		return nil, ErrInvalidTariffData
@@ -87,7 +79,7 @@ func (s *tariffService) CreateTariff(ctx context.Context, db database.DB, input 
 	return tariff, nil
 }
 
-func (s *tariffService) GetTariff(ctx context.Context, db database.DB, id int64) (*model.Tariff, error) {
+func (s *TariffService) GetTariff(ctx context.Context, db database.DB, id int64) (*model.Tariff, error) {
 	if id <= 0 {
 		return nil, ErrInvalidTariffID
 	}
@@ -95,25 +87,17 @@ func (s *tariffService) GetTariff(ctx context.Context, db database.DB, id int64)
 	return tariff, tariffError(err)
 }
 
-func (s *tariffService) ListTariffs(ctx context.Context, db database.DB, filter TariffFilter) ([]model.Tariff, error) {
+func (s *TariffService) ListTariffs(ctx context.Context, db database.DB, filter TariffFilter) ([]model.Tariff, error) {
 	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
 		return nil, ErrInvalidPagination
 	}
 	if filter.ZoneID != nil && *filter.ZoneID <= 0 {
 		return nil, ErrInvalidTariffFilter
 	}
-	rows, err := s.tariffRepo.ListTariffs(ctx, db, repository.TariffFilter{Limit: filter.Limit, Offset: filter.Offset, ZoneID: filter.ZoneID, IsActive: filter.IsActive})
-	if err != nil {
-		return nil, err
-	}
-	result := make([]model.Tariff, 0, len(rows))
-	for _, row := range rows {
-		result = append(result, *row)
-	}
-	return result, nil
+	return s.tariffRepo.ListTariffs(ctx, db, repository.TariffFilter{Limit: filter.Limit, Offset: filter.Offset, ZoneID: filter.ZoneID, IsActive: filter.IsActive})
 }
 
-func (s *tariffService) UpdateTariff(ctx context.Context, db database.DB, id int64, input UpdateTariffInput) (*model.Tariff, error) {
+func (s *TariffService) UpdateTariff(ctx context.Context, db database.DB, id int64, input UpdateTariffInput) (*model.Tariff, error) {
 	if id <= 0 {
 		return nil, ErrInvalidTariffID
 	}
@@ -174,7 +158,7 @@ func (s *tariffService) UpdateTariff(ctx context.Context, db database.DB, id int
 	return tariff, nil
 }
 
-func (s *tariffService) DeleteTariff(ctx context.Context, db database.DB, id int64) error {
+func (s *TariffService) DeleteTariff(ctx context.Context, db database.DB, id int64) error {
 	if id <= 0 {
 		return ErrInvalidTariffID
 	}

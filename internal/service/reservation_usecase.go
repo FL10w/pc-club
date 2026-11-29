@@ -141,15 +141,7 @@ func (s *reservationService) ListReservations(ctx context.Context, db database.D
 		(filter.Status != nil && !validReservationStatus(*filter.Status)) {
 		return nil, ErrInvalidReservationFilter
 	}
-	rows, err := s.reservationRepo.ListReservations(ctx, db, repository.ReservationFilter{Limit: filter.Limit, Offset: filter.Offset, UserID: filter.UserID, PlaceID: filter.PlaceID, Status: filter.Status})
-	if err != nil {
-		return nil, err
-	}
-	result := make([]model.Reservation, 0, len(rows))
-	for _, row := range rows {
-		result = append(result, *row)
-	}
-	return result, nil
+	return s.reservationRepo.ListReservations(ctx, db, repository.ReservationFilter{Limit: filter.Limit, Offset: filter.Offset, UserID: filter.UserID, PlaceID: filter.PlaceID, Status: filter.Status})
 }
 
 func (s *reservationService) UpdateReservation(ctx context.Context, db database.DB, id int64, input UpdateReservationInput) (*model.Reservation, error) {

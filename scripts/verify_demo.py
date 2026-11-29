@@ -5,12 +5,13 @@ Creates separate records with unique names; never deletes existing data.
 Only Python's standard library is required. No database credentials are used.
 """
 import argparse
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
+from email.utils import parsedate_to_datetime
 import json
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
 
@@ -21,13 +22,18 @@ def main():
     base = args.base_url.rstrip("/")
     if urlsplit(base).hostname not in ("localhost", "127.0.0.1", "::1"):
         parser.error("use a local demonstration server; this script writes test records")
+    opener = build_opener(ProxyHandler({}))
+
+    def server_time():
+        with opener.open(base + "/health", timeout=5) as health:
+            return parsedate_to_datetime(health.headers["Date"])
 
     def request(method, path, body=None, expected=200, headers=None):
         payload = None if body is None else json.dumps(body).encode("utf-8")
         req = Request(base + path, data=payload, method=method,
                       headers={"Content-Type": "application/json", **(headers or {})})
         try:
-            with urlopen(req, timeout=15) as response:
+            with opener.open(req, timeout=15) as response:
                 status, raw = response.status, response.read()
         except HTTPError as error:
             status, raw = error.code, error.read()
@@ -50,13 +56,18 @@ def main():
     assert first["payment_id"] == replay["payment_id"] and replay["replayed"]
     assert request("GET", wallet + "/balance")["balance"] == 100
 
-    starts = datetime.now(timezone.utc) + timedelta(seconds=2)
+    starts = server_time() + timedelta(seconds=3)
     ends = starts + timedelta(minutes=3)
     booking = request("POST", "/api/reservations", {"user_id": uid, "place_id": place["place_id"],
                       "starts_at": starts.isoformat(), "ends_at": ends.isoformat()}, 201)
     booking_path = f"/api/reservations/{booking['reservation_id']}"
     request("POST", booking_path + "/confirm")
-    time.sleep(max(0, (starts - datetime.now(timezone.utc)).total_seconds()) + 0.05)
+    # Wait for the server's clock, not just elapsed time on the client.
+    deadline = time.monotonic() + 20
+    while server_time() <= starts:
+        if time.monotonic() >= deadline:
+            raise RuntimeError("API server clock did not reach the reservation start")
+        time.sleep(0.2)
     body = {"user_id": uid, "place_id": place["place_id"], "tariff_id": tariff["tariff_id"],
             "duration_minutes": 1, "reservation_id": booking["reservation_id"], "payment_method": "balance"}
     started = request("POST", "/api/sessions", body)
@@ -83,7 +94,7 @@ def main():
     assert [request("GET", f"/api/products/{p['product_id']}")["stock_quantity"] for p in products] == [3, 4]
     history = request("GET", wallet + "/transactions")
     assert len(history) == 3 and sorted(r["amount"] for r in history) == [-75, -20, 100]
-    now = datetime.now(timezone.utc)
+    now = server_time()
     period = urlencode({"from": (now - timedelta(days=31)).isoformat(), "to": (now + timedelta(minutes=1)).isoformat()})
     for name in ("zone-utilization", "reservation-trends", "tariff-usage"):
         assert isinstance(request("GET", "/api/reports/" + name + "?" + period), list)

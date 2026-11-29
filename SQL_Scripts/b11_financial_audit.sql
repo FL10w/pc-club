@@ -6,7 +6,7 @@ SET LOCAL search_path = public, pg_catalog;
 CREATE OR REPLACE FUNCTION public.sanitize_audit_data(p_data JSONB)
 RETURNS JSONB
 LANGUAGE plpgsql IMMUTABLE
-SET search_path = public, pg_catalog
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE v_result JSONB;
 BEGIN
@@ -24,11 +24,10 @@ BEGIN
 END;
 $$;
 
--- Also used on reads, so historical rows are projected without rewriting history.
 CREATE OR REPLACE FUNCTION public.financial_audit_data(p_entity TEXT, p_data JSONB)
 RETURNS JSONB
 LANGUAGE plpgsql IMMUTABLE
-SET search_path = public, pg_catalog
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE v_keys TEXT[]; v_result JSONB;
 BEGIN
@@ -54,7 +53,7 @@ $$;
 CREATE OR REPLACE FUNCTION public.prepare_audit_entry()
 RETURNS TRIGGER
 LANGUAGE plpgsql
-SET search_path = public, pg_catalog
+SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
     NEW.old_data := public.financial_audit_data(NEW.entity_name, NEW.old_data);
@@ -70,10 +69,12 @@ BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION public.prepare_audit_en
 CREATE OR REPLACE FUNCTION public.write_financial_audit()
 RETURNS TRIGGER
 LANGUAGE plpgsql
-SET search_path = public, pg_catalog
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     v_old JSONB; v_new JSONB; v_id BIGINT; v_actor BIGINT; v_reason TEXT;
+    v_trusted_context BOOLEAN;
 BEGIN
     IF TG_OP <> 'INSERT' THEN
         v_old := public.financial_audit_data(TG_TABLE_NAME, TO_JSONB(OLD));
@@ -84,24 +85,32 @@ BEGIN
     IF TG_OP = 'UPDATE' AND v_old IS NOT DISTINCT FROM v_new THEN
         RETURN NEW; -- Ignore retries/no-op updates that only change updated_at.
     END IF;
+    -- Custom settings are writable by the login; do not trust the app role.
+    v_trusted_context := SESSION_USER <> 'pcclub_app'
+        AND CURRENT_SETTING('role', TRUE) IS DISTINCT FROM 'pcclub_app'
+        AND PG_HAS_ROLE(SESSION_USER, CURRENT_USER, 'USAGE');
+    IF v_trusted_context THEN
+        v_actor := NULLIF(CURRENT_SETTING('app.user_id', TRUE), '')::BIGINT;
+    END IF;
     IF TG_TABLE_NAME = 'payments' THEN
         v_id := COALESCE((v_new->>'payment_id')::BIGINT, (v_old->>'payment_id')::BIGINT);
     ELSE
         v_id := (v_new->>'transaction_id')::BIGINT;
         v_new := v_new || JSONB_BUILD_OBJECT('balance_before', NEW.balance_after - NEW.amount);
-        v_reason := NULLIF(CURRENT_SETTING('app.audit_reason', TRUE), '');
-        IF NEW.transaction_type = 'adjustment' AND v_reason IS NOT NULL THEN
-            v_new := v_new || JSONB_BUILD_OBJECT('reason', v_reason);
+        IF NEW.transaction_type = 'adjustment' AND v_trusted_context THEN
+            v_reason := NULLIF(CURRENT_SETTING('app.audit_reason', TRUE), '');
+            IF v_reason IS NOT NULL THEN
+                v_new := v_new || JSONB_BUILD_OBJECT('reason', v_reason);
+            END IF;
         END IF;
     END IF;
-    -- The owner of a wallet is not automatically the actor. Unknown actor = NULL.
-    v_actor := NULLIF(CURRENT_SETTING('app.user_id', TRUE), '')::BIGINT;
-    INSERT INTO audit_log(entity_name, entity_id, operation, old_data, new_data, actor_user_id, changed_at)
+    INSERT INTO public.audit_log(entity_name, entity_id, operation, old_data, new_data, actor_user_id, changed_at)
     VALUES (TG_TABLE_NAME, v_id, TG_OP, v_old, v_new, v_actor, CLOCK_TIMESTAMP());
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
 END;
 $$;
+REVOKE EXECUTE ON FUNCTION public.write_financial_audit() FROM PUBLIC;
 
 DROP TRIGGER IF EXISTS trg_audit_payments ON payments;
 CREATE TRIGGER trg_audit_payments
@@ -116,7 +125,7 @@ FOR EACH ROW EXECUTE FUNCTION public.write_financial_audit();
 CREATE OR REPLACE FUNCTION public.protect_audit_history()
 RETURNS TRIGGER
 LANGUAGE plpgsql
-SET search_path = public, pg_catalog
+SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
     -- Preserve the schema's ON DELETE SET NULL for a removed actor, while
@@ -124,7 +133,7 @@ BEGIN
     IF TG_OP = 'UPDATE' AND PG_TRIGGER_DEPTH() > 1
        AND OLD.actor_user_id IS NOT NULL AND NEW.actor_user_id IS NULL
        AND (TO_JSONB(NEW) - 'actor_user_id') = (TO_JSONB(OLD) - 'actor_user_id')
-       AND NOT EXISTS (SELECT 1 FROM users WHERE user_id = OLD.actor_user_id) THEN
+       AND NOT EXISTS (SELECT 1 FROM public.users WHERE user_id = OLD.actor_user_id) THEN
         RETURN NEW;
     END IF;
     RAISE EXCEPTION 'Audit history is append-only' USING ERRCODE = '42501';
@@ -211,5 +220,8 @@ BEGIN
     -- No COMMIT: the caller may compose this operation with other SQL actions.
 END;
 $$;
+
+-- Remove the old API view on upgrade without rewriting audit history.
+DROP VIEW IF EXISTS public.v_financial_audit;
 
 COMMIT;

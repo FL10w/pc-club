@@ -19,7 +19,7 @@ type ReservationRepository interface {
 	CreateReservation(context.Context, database.DB, *model.Reservation) (int64, error)
 	GetReservationByID(context.Context, database.DB, int64) (*model.Reservation, error)
 	GetReservationByIDForUpdate(context.Context, database.DB, int64) (*model.Reservation, error)
-	ListReservations(context.Context, database.DB, ReservationFilter) ([]*model.Reservation, error)
+	ListReservations(context.Context, database.DB, ReservationFilter) ([]model.Reservation, error)
 	ReservationHasSession(context.Context, database.DB, int64) (bool, error)
 	UpdateReservation(context.Context, database.DB, *model.Reservation) error
 }
@@ -57,21 +57,24 @@ func (r *pgReservationRepository) GetReservationByIDForUpdate(ctx context.Contex
 	return scanReservation(db.QueryRow(ctx, reservationByID+" FOR UPDATE", id))
 }
 
-func (r *pgReservationRepository) ListReservations(ctx context.Context, db database.DB, filter ReservationFilter) ([]*model.Reservation, error) {
+func (r *pgReservationRepository) ListReservations(ctx context.Context, db database.DB, filter ReservationFilter) ([]model.Reservation, error) {
 	rows, err := db.Query(ctx, reservationsList, filter.UserID, filter.PlaceID, filter.Status, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	result := make([]*model.Reservation, 0)
+	result := make([]model.Reservation, 0)
 	for rows.Next() {
 		reservation, err := scanReservation(rows)
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, reservation)
+		result = append(result, *reservation)
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (r *pgReservationRepository) ReservationHasSession(ctx context.Context, db database.DB, id int64) (bool, error) {

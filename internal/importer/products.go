@@ -20,7 +20,7 @@ const MaxProductRows = 1000
 
 // Products validates the CSV, then imports the complete file in one transaction.
 // A SKU conflict, invalid product or mandatory audit error rolls back every row.
-func Products(ctx context.Context, db database.DB, products service.ProductUseCase, source io.Reader) ([]int64, error) {
+func Products(ctx context.Context, db database.DB, products *service.ProductService, source io.Reader) ([]int64, error) {
 	inputs, err := readProducts(source)
 	if err != nil {
 		return nil, err

@@ -1,4 +1,4 @@
--- A07: preserve EXCLUDE and the existing audit trigger; add lifecycle safety.
+-- A07: add lifecycle safety while preserving the exclusion constraint.
 BEGIN;
 
 CREATE OR REPLACE FUNCTION public.protect_reservation_state()
@@ -122,5 +122,9 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+
+CREATE OR REPLACE TRIGGER trg_validate_reservation_availability
+BEFORE INSERT OR UPDATE OF user_id, place_id, starts_at, ends_at, status ON public.reservations
+FOR EACH ROW EXECUTE FUNCTION public.validate_reservation_availability();
 
 COMMIT;

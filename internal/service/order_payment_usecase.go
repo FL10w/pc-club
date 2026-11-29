@@ -21,14 +21,14 @@ var (
 	ErrOrderZeroTotal       = errors.New("нулевая стоимость заказа не допускается существующими правилами платежей")
 )
 
-func (s *orderService) PayOrder(ctx context.Context, db database.DB, id int64, method string) (*model.OrderDetails, error) {
+func (s *OrderService) PayOrder(ctx context.Context, db database.DB, id int64, method string) (*model.OrderDetails, error) {
 	if id <= 0 {
 		return nil, ErrInvalidOrderID
 	}
 	if method != "cash" && method != "card" && method != "balance" {
 		return nil, ErrInvalidPaymentMethod
 	}
-	tx, err := db.Begin(ctx)
+	tx, err := database.BeginReadCommitted(ctx, db)
 	if err != nil {
 		return nil, err
 	}
@@ -114,10 +114,8 @@ func (s *orderService) PayOrder(ctx context.Context, db database.DB, id int64, m
 	if method == "balance" && int64(math.Round(user.Balance*100)) < int64(math.Round(total*100)) {
 		return nil, ErrInsufficientBalance
 	}
-	details.Order = *order
 	details.Items = items
 	details.TotalAmount = total
-	oldData := orderAuditData(details)
 	payment := &model.Payment{
 		UserID: order.UserID, OrderID: sql.NullInt64{Int64: id, Valid: true},
 		Amount: total, Purpose: "order", Method: method, Status: "succeeded",
@@ -145,14 +143,7 @@ func (s *orderService) PayOrder(ctx context.Context, db database.DB, id int64, m
 		return nil, orderPaymentError(err)
 	}
 	details.Order = *order
-	if err := s.auditRepo.Log(ctx, tx, &model.AuditLog{
-		EntityName: "food_orders", EntityID: id, Operation: "UPDATE", OldData: oldData,
-		NewData: orderAuditData(details), ChangedAt: time.Now().UTC(),
-	}); err != nil {
-		return nil, err
-	}
-	// Payment and wallet ledger rows are audited by B11 SQL triggers; the Go
-	// entry above records the distinct order state change only.
+
 	if err := tx.Commit(ctx); err != nil {
 		return nil, orderPaymentError(err)
 	}
