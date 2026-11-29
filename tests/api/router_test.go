@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -72,6 +73,19 @@ func TestIDsAndMethods(t *testing.T) {
 			if got := w.Header().Get("Allow"); got != tc.allow {
 				t.Errorf("Allow = %q, want %q", got, tc.allow)
 			}
+		})
+	}
+}
+
+func TestQueryTimestampsRejectNonRFC3339(t *testing.T) {
+	mux := api.New(nil)
+	const valid = "2030-02-28T12:00:00Z"
+	for _, invalid := range []string{"2030-02-30T11:00:00Z", "2030-02-28T11:00:00", "2030-02-28T11:00:00,5Z", "2030-02-28T11:00:00+24:00", "2030-02-28T11:00:00+03:60"} {
+		t.Run(invalid, func(t *testing.T) {
+			available := url.Values{"starts_at": {valid}, "ends_at": {invalid}}
+			checkError(t, request(mux, "GET", "/api/places/available?"+available.Encode(), ""), 400, "starts_at and ends_at must use RFC3339 with a valid time zone")
+			report := url.Values{"from": {invalid}, "to": {valid}}
+			checkError(t, request(mux, "GET", "/api/reports/zone-utilization?"+report.Encode(), ""), 400, "from and to are required RFC3339 timestamps with a valid time zone")
 		})
 	}
 }

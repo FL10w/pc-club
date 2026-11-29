@@ -36,12 +36,6 @@ type UpdatePlaceInput struct {
 	Status      *string
 }
 
-type PlaceFilter struct {
-	Limit, Offset int
-	ZoneID        *int64
-	Status        *string
-}
-
 type PlaceService struct{ zoneRepo repository.ZoneRepository }
 
 func NewPlaceService(zoneRepo repository.ZoneRepository) *PlaceService {
@@ -75,16 +69,14 @@ func (s *PlaceService) GetPlace(ctx context.Context, db database.DB, id int64) (
 	return place, placeError(err)
 }
 
-func (s *PlaceService) ListPlaces(ctx context.Context, db database.DB, filter PlaceFilter) ([]model.Place, error) {
-	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
+func (s *PlaceService) ListPlaces(ctx context.Context, db database.DB, filter model.PlaceFilter) ([]model.Place, error) {
+	if !validPagination(filter.Limit, filter.Offset) {
 		return nil, ErrInvalidPagination
 	}
 	if (filter.ZoneID != nil && *filter.ZoneID <= 0) || (filter.Status != nil && !validPlaceStatus(*filter.Status)) {
 		return nil, ErrInvalidPlaceFilter
 	}
-	return s.zoneRepo.ListPlaces(ctx, db, repository.PlaceFilter{
-		Limit: filter.Limit, Offset: filter.Offset, ZoneID: filter.ZoneID, Status: filter.Status,
-	})
+	return s.zoneRepo.ListPlaces(ctx, db, filter)
 }
 
 func (s *PlaceService) UpdatePlace(ctx context.Context, db database.DB, id int64, input UpdatePlaceInput) (*model.Place, error) {

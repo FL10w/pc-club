@@ -47,14 +47,31 @@ const (
 		FROM order_items WHERE order_id = $1 ORDER BY product_id FOR UPDATE`
 )
 
-// Shared locks keep stock, availability and the current price stable while a
-// draft order is validated and its new item snapshots are inserted.
-func (r *pgMoneyRepository) GetProductByIDForShare(ctx context.Context, db database.DB, id int64) (*model.Product, error) {
-	product := &model.Product{}
-	if err := scanProduct(db.QueryRow(ctx, productsSelectByID+" FOR SHARE", id), product); err != nil {
+func (r *pgMoneyRepository) GetProductsForShare(ctx context.Context, db database.DB, ids []int64) (map[int64]model.Product, error) {
+	return lockOrderProducts(ctx, db, ids, " FOR SHARE")
+}
+
+func (r *pgMoneyRepository) GetProductsForUpdate(ctx context.Context, db database.DB, ids []int64) (map[int64]model.Product, error) {
+	return lockOrderProducts(ctx, db, ids, " FOR UPDATE")
+}
+
+func lockOrderProducts(ctx context.Context, db database.DB, ids []int64, lock string) (map[int64]model.Product, error) {
+	// Lock in product-ID order regardless of the request's item order.
+	rows, err := db.Query(ctx, `SELECT `+productColumns+` FROM products
+		WHERE product_id = ANY($1::bigint[]) ORDER BY product_id`+lock, ids)
+	if err != nil {
 		return nil, err
 	}
-	return product, nil
+	defer rows.Close()
+	products := make(map[int64]model.Product, len(ids))
+	for rows.Next() {
+		var product model.Product
+		if err := scanProduct(rows, &product); err != nil {
+			return nil, err
+		}
+		products[product.ProductID] = product
+	}
+	return products, rows.Err()
 }
 
 func (r *pgMoneyRepository) CreateOrder(ctx context.Context, db database.DB, order *model.FoodOrder) (int64, error) {
@@ -62,6 +79,12 @@ func (r *pgMoneyRepository) CreateOrder(ctx context.Context, db database.DB, ord
 		return 0, err
 	}
 	return order.OrderID, nil
+}
+
+func (r *pgMoneyRepository) GetOrderOwnerID(ctx context.Context, db database.DB, id int64) (int64, error) {
+	var userID int64
+	err := db.QueryRow(ctx, `SELECT user_id FROM food_orders WHERE order_id = $1`, id).Scan(&userID)
+	return userID, err
 }
 
 func (r *pgMoneyRepository) GetOrderByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.FoodOrder, error) {

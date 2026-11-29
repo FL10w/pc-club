@@ -54,6 +54,12 @@ BEGIN
         RAISE EXCEPTION 'Application role can truncate audit history';
     EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 
+    IF public.calculate_discount_amount(0.29, 'percent', 50, NULL) IS DISTINCT FROM 0.15
+       OR public.calculate_discount_amount(150, 'percent', 20, 25) IS DISTINCT FROM 25
+       OR public.calculate_discount_amount(200, 'percent', 100, NULL) IS DISTINCT FROM 200 THEN
+        RAISE EXCEPTION 'Application role received an incorrect discount amount';
+    END IF;
+
     INSERT INTO users(username,email,password_hash)
     VALUES('role-check-'||pg_backend_pid(),'role-check-'||pg_backend_pid()||'@example.test','test-only-unused')
     RETURNING user_id INTO v_user;

@@ -43,16 +43,10 @@ type UpdateReservationInput struct {
 	Status           *string
 }
 
-type ReservationFilter struct {
-	Limit, Offset   int
-	UserID, PlaceID *int64
-	Status          *string
-}
-
 type ReservationUseCase interface {
 	CreateReservation(context.Context, database.DB, CreateReservationInput) (*model.Reservation, error)
 	GetReservation(context.Context, database.DB, int64) (*model.Reservation, error)
-	ListReservations(context.Context, database.DB, ReservationFilter) ([]model.Reservation, error)
+	ListReservations(context.Context, database.DB, model.ReservationFilter) ([]model.Reservation, error)
 	UpdateReservation(context.Context, database.DB, int64, UpdateReservationInput) (*model.Reservation, error)
 	ConfirmReservation(context.Context, database.DB, int64) (*model.Reservation, error)
 	CancelReservation(context.Context, database.DB, int64) (*model.Reservation, error)
@@ -133,15 +127,15 @@ func (s *reservationService) GetReservation(ctx context.Context, db database.DB,
 	return r, reservationError(err)
 }
 
-func (s *reservationService) ListReservations(ctx context.Context, db database.DB, filter ReservationFilter) ([]model.Reservation, error) {
-	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
+func (s *reservationService) ListReservations(ctx context.Context, db database.DB, filter model.ReservationFilter) ([]model.Reservation, error) {
+	if !validPagination(filter.Limit, filter.Offset) {
 		return nil, ErrInvalidPagination
 	}
 	if (filter.UserID != nil && *filter.UserID <= 0) || (filter.PlaceID != nil && *filter.PlaceID <= 0) ||
 		(filter.Status != nil && !validReservationStatus(*filter.Status)) {
 		return nil, ErrInvalidReservationFilter
 	}
-	return s.reservationRepo.ListReservations(ctx, db, repository.ReservationFilter{Limit: filter.Limit, Offset: filter.Offset, UserID: filter.UserID, PlaceID: filter.PlaceID, Status: filter.Status})
+	return s.reservationRepo.ListReservations(ctx, db, filter)
 }
 
 func (s *reservationService) UpdateReservation(ctx context.Context, db database.DB, id int64, input UpdateReservationInput) (*model.Reservation, error) {

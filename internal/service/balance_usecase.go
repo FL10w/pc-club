@@ -52,7 +52,7 @@ func (s *BalanceService) ListTransactions(ctx context.Context, db database.DB, u
 	if userID <= 0 {
 		return nil, ErrInvalidUserID
 	}
-	if limit < 1 || limit > 100 || offset < 0 {
+	if !validPagination(limit, offset) {
 		return nil, ErrInvalidPagination
 	}
 	if _, err := s.userRepo.GetByID(ctx, db, userID); err != nil {

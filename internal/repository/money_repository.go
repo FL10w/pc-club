@@ -21,14 +21,16 @@ type MoneyRepository interface {
 	CreateBalanceTransaction(ctx context.Context, db database.DB, t *model.BalanceTransaction) (int64, error)
 	GetProductByID(ctx context.Context, db database.DB, id int64) (*model.Product, error)
 	GetProductByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.Product, error)
-	ListProducts(ctx context.Context, db database.DB, filter ProductFilter) ([]model.Product, error)
+	ListProducts(ctx context.Context, db database.DB, filter model.ProductFilter) ([]model.Product, error)
 	CreateProduct(ctx context.Context, db database.DB, p *model.Product) (int64, error)
 	UpdateProduct(ctx context.Context, db database.DB, p *model.Product) error
 	DeleteProduct(ctx context.Context, db database.DB, id int64) error
 	RestockProduct(ctx context.Context, db database.DB, id int64, quantity int) (*model.Product, error)
 
-	GetProductByIDForShare(ctx context.Context, db database.DB, id int64) (*model.Product, error)
+	GetProductsForShare(ctx context.Context, db database.DB, ids []int64) (map[int64]model.Product, error)
+	GetProductsForUpdate(ctx context.Context, db database.DB, ids []int64) (map[int64]model.Product, error)
 	CreateOrder(ctx context.Context, db database.DB, order *model.FoodOrder) (int64, error)
+	GetOrderOwnerID(ctx context.Context, db database.DB, id int64) (int64, error)
 	GetOrderByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.FoodOrder, error)
 	GetOrderItemsForUpdate(ctx context.Context, db database.DB, id int64) ([]model.OrderItem, error)
 	MarkOrderPaid(ctx context.Context, db database.DB, order *model.FoodOrder) error
@@ -40,12 +42,6 @@ type MoneyRepository interface {
 	CreateOrderItem(ctx context.Context, db database.DB, item *model.OrderItem) (int64, error)
 	UpdateOrderItemQuantity(ctx context.Context, db database.DB, orderID, productID int64, quantity int) error
 	DeleteOrderItem(ctx context.Context, db database.DB, orderID, productID int64) error
-}
-
-type ProductFilter struct {
-	Limit, Offset int
-	Category      *string
-	IsActive      *bool
 }
 
 const (
@@ -78,15 +74,14 @@ const (
 		INSERT INTO balance_transactions (user_id, payment_id, transaction_type, amount, balance_after)
 		VALUES ($1, $2, $3, $4, $5) RETURNING transaction_id, user_id, payment_id, transaction_type, amount, balance_after, created_at`
 
-	productsSelectByID = `SELECT product_id, sku, name, category, description, price, stock_quantity, is_active, created_at, updated_at
-		FROM products WHERE product_id = $1`
+	productColumns     = `product_id, sku, name, category, description, price, stock_quantity, is_active, created_at, updated_at`
+	productsSelectByID = `SELECT ` + productColumns + ` FROM products WHERE product_id = $1`
 
 	productsInsert = `
 		INSERT INTO products (sku, name, category, description, price, stock_quantity, is_active)
 		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING product_id, sku, name, category, description, price, stock_quantity, is_active, created_at, updated_at`
 
-	productsList = `SELECT product_id, sku, name, category, description, price, stock_quantity, is_active, created_at, updated_at
-		FROM products WHERE ($1::text IS NULL OR category = $1)
+	productsList = `SELECT ` + productColumns + ` FROM products WHERE ($1::text IS NULL OR category = $1)
 		AND ($2::boolean IS NULL OR is_active = $2)
 		ORDER BY product_id LIMIT $3 OFFSET $4`
 
@@ -215,7 +210,7 @@ func (r *pgMoneyRepository) GetProductByIDForUpdate(ctx context.Context, db data
 	return product, nil
 }
 
-func (r *pgMoneyRepository) ListProducts(ctx context.Context, db database.DB, filter ProductFilter) ([]model.Product, error) {
+func (r *pgMoneyRepository) ListProducts(ctx context.Context, db database.DB, filter model.ProductFilter) ([]model.Product, error) {
 	rows, err := db.Query(ctx, productsList, filter.Category, filter.IsActive, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err

@@ -140,7 +140,7 @@ func publicOrders(orders []model.OrderDetails) []OrderResponse {
 }
 
 func orderPagination(w http.ResponseWriter, r *http.Request) (int, int, bool) {
-	limit, offset, err := httpx.Pagination(r)
+	limit, offset, err := httpx.Pagination(r.URL.Query())
 	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
 		return 0, 0, false

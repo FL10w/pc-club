@@ -17,17 +17,6 @@ var (
 
 const MaxAvailabilityDuration = 30 * 24 * time.Hour
 
-type AvailabilityFilter struct {
-	StartsAt, EndsAt time.Time
-	ZoneID           *int64
-	Limit, Offset    int
-}
-
-type AvailabilityResult struct {
-	StartsAt, EndsAt time.Time
-	Places           []model.AvailablePlace
-}
-
 type AvailabilityService struct {
 	availabilityRepo repository.AvailabilityRepository
 	zoneRepo         repository.ZoneRepository
@@ -41,8 +30,8 @@ func NewAvailabilityService(availabilityRepo repository.AvailabilityRepository, 
 	return &AvailabilityService{availabilityRepo: availabilityRepo, zoneRepo: zoneRepo, now: now}
 }
 
-func (s *AvailabilityService) FindAvailablePlaces(ctx context.Context, db database.DB, filter AvailabilityFilter) (*AvailabilityResult, error) {
-	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
+func (s *AvailabilityService) FindAvailablePlaces(ctx context.Context, db database.DB, filter model.AvailabilityFilter) (*model.AvailabilityResult, error) {
+	if !validPagination(filter.Limit, filter.Offset) {
 		return nil, ErrInvalidPagination
 	}
 	if filter.ZoneID != nil && *filter.ZoneID <= 0 {
@@ -61,16 +50,14 @@ func (s *AvailabilityService) FindAvailablePlaces(ctx context.Context, db databa
 			return nil, zoneError(err)
 		}
 	}
-	places, err := s.availabilityRepo.FindAvailablePlaces(ctx, db, repository.AvailabilityFilter{
-		StartsAt: filter.StartsAt, EndsAt: filter.EndsAt, ZoneID: filter.ZoneID, Limit: filter.Limit, Offset: filter.Offset,
-	})
+	places, err := s.availabilityRepo.FindAvailablePlaces(ctx, db, filter)
 	if err != nil {
 		return nil, err
 	}
 	if places == nil {
 		places = make([]model.AvailablePlace, 0)
 	}
-	return &AvailabilityResult{StartsAt: filter.StartsAt, EndsAt: filter.EndsAt, Places: places}, nil
+	return &model.AvailabilityResult{StartsAt: filter.StartsAt, EndsAt: filter.EndsAt, Places: places}, nil
 }
 
 func validAvailabilityTime(value time.Time) bool {

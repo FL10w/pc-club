@@ -147,8 +147,8 @@ func (h sessionHandlers) complete(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]string{"status": "completed"})
 }
 
-func sessionFilterFromRequest(r *http.Request) (service.SessionFilter, error) {
-	var filter service.SessionFilter
+func sessionFilterFromRequest(r *http.Request) (model.SessionFilter, error) {
+	var filter model.SessionFilter
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return filter, errors.New("invalid query encoding")
@@ -163,7 +163,7 @@ func sessionFilterFromRequest(r *http.Request) (service.SessionFilter, error) {
 			return filter, errors.New("provide each session filter once")
 		}
 	}
-	filter.Limit, filter.Offset, err = httpx.Pagination(r)
+	filter.Limit, filter.Offset, err = httpx.Pagination(query)
 	if err != nil {
 		return filter, err
 	}

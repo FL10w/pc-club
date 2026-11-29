@@ -11,6 +11,7 @@ import (
 	bookingapi "myproject/internal/api/booking"
 	"myproject/internal/api/club"
 	"myproject/internal/api/sales"
+	"myproject/internal/model"
 )
 
 func TestReservationHTTPBookingLifecycleAuditAndAvailability(t *testing.T) {
@@ -29,7 +30,7 @@ func TestReservationHTTPBookingLifecycleAuditAndAvailability(t *testing.T) {
 	end := start.Add(time.Hour)
 	query := url.Values{"starts_at": {start.Format(time.RFC3339Nano)}, "ends_at": {end.Format(time.RFC3339Nano)}}
 	searchPath := "/api/places/available?" + query.Encode()
-	var available club.AvailabilityResponse
+	var available model.AvailabilityResult
 	requestJSON(t, server, "GET", searchPath, "", nil, 200, &available)
 	if len(available.Places) != 2 {
 		t.Fatalf("unexpected initial availability: %+v", available)

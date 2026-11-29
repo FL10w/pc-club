@@ -4,12 +4,8 @@ package service_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"os"
-	"strings"
+
 	"testing"
-	"time"
 
 	"myproject/internal/database"
 	"myproject/internal/model"
@@ -17,11 +13,9 @@ import (
 	"myproject/internal/service"
 	"myproject/tests/testdb"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Each fixture owns a disposable database; never install into the supplied admin database.
 type sessionPGFixture struct {
 	t       *testing.T
 	ctx     context.Context
@@ -37,64 +31,23 @@ type sessionPGFixture struct {
 
 func newSessionPGFixture(t *testing.T, price, initialBalance string) *sessionPGFixture {
 	t.Helper()
-	url := os.Getenv("TEST_POSTGRES_URL")
-	if url == "" {
-		t.Skip("set TEST_POSTGRES_URL to a PostgreSQL admin connection with CREATEDB; each test uses a new isolated database")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	t.Cleanup(cancel)
-	admin, err := pgx.Connect(ctx, url)
+	ctx, dsn := testdb.New(t)
+	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = admin.Close(context.Background()) })
-	var random [12]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		t.Fatal(err)
-	}
-	name := "pcclub_b04_" + hex.EncodeToString(random[:])
-	quoted := pgx.Identifier{name}.Sanitize()
-	if _, err := admin.Exec(ctx, "CREATE DATABASE "+quoted); err != nil {
-		t.Fatal(err)
-	}
-	var pool *pgxpool.Pool
-	t.Cleanup(func() {
-		if pool != nil {
-			pool.Close()
-		}
-		// Never use a supplied database name in this destructive command.
-		if !strings.HasPrefix(name, "pcclub_b04_") || len(name) != len("pcclub_b04_")+24 {
-			t.Error("refusing to drop a database without the generated test name")
-			return
-		}
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cleanupCancel()
-		if _, err := admin.Exec(cleanupCtx, "DROP DATABASE "+quoted+" WITH (FORCE)"); err != nil {
-			t.Errorf("drop isolated test database: %v", err)
-		}
-	})
-	config, err := pgxpool.ParseConfig(url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config.ConnConfig.Database = name
 	config.ConnConfig.RuntimeParams["statement_timeout"] = "15000"
 	config.MaxConns = 16
-	pool, err = pgxpool.NewWithConfig(ctx, config)
+	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
-		testdb.Install(t, ctx, conn.Conn())
-		return nil
-	}); err != nil {
-		t.Fatalf("acquire connection for schema installation: %v", err)
-	}
+	t.Cleanup(pool.Close)
 	users := repository.NewUserRepository()
 	payments := repository.NewMoneyRepository()
 
 	f := &sessionPGFixture{
-		t: t, ctx: ctx, pool: pool, db: database.New(pool),
+		t: t, ctx: ctx, pool: pool, db: pool,
 		svc: service.NewSessionService(repository.NewSessionRepository(), users,
 			repository.NewTariffRepository(), repository.NewZoneRepository(), payments),
 		balance: service.NewBalanceService(users, payments),

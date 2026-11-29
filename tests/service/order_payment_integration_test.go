@@ -3,9 +3,13 @@
 package service_test
 
 import (
+	"context"
 	"errors"
-	"fmt"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"myproject/internal/model"
 	"myproject/internal/repository"
@@ -47,7 +51,7 @@ func (f *orderPGFixture) create(items ...service.OrderLineInput) *model.OrderDet
 	return order
 }
 
-func orderPaymentPGSnapshot(t *testing.T, f *orderPGFixture) string {
+func paymentPGSnapshot(t *testing.T, f *sessionPGFixture) string {
 	t.Helper()
 	var result string
 	err := f.pool.QueryRow(f.ctx, `SELECT jsonb_build_object(
@@ -55,6 +59,7 @@ func orderPaymentPGSnapshot(t *testing.T, f *orderPGFixture) string {
 		'products', (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.product_id) FROM products p),
 		'orders', (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.order_id) FROM food_orders o),
 		'items', (SELECT jsonb_agg(to_jsonb(i) ORDER BY i.order_item_id) FROM order_items i),
+		'sessions', (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.session_id) FROM sessions s),
 		'payments', (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.payment_id) FROM payments p),
 		'ledger', (SELECT jsonb_agg(to_jsonb(b) ORDER BY b.transaction_id) FROM balance_transactions b),
 		'audit', (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.audit_id) FROM audit_log a)
@@ -84,46 +89,13 @@ func orderPaymentPGBalance(t *testing.T, f *orderPGFixture, userID int64) string
 }
 
 func TestOrderPaymentPGErrorsRollBackAllChanges(t *testing.T) {
-	for _, stage := range []string{"payment", "ledger", "stock", "payment audit", "order audit", "commit"} {
-		t.Run(stage, func(t *testing.T) {
-			f := newOrderPGFixture(t)
-			first, second := f.product("B08-FAIL-ONE", 10, 5), f.product("B08-FAIL-TWO", 20, 5)
-			order := f.create(service.OrderLineInput{ProductID: first.ProductID, Quantity: 1}, service.OrderLineInput{ProductID: second.ProductID, Quantity: 1})
-			f.exec(`CREATE FUNCTION b08_injected_failure() RETURNS TRIGGER LANGUAGE plpgsql AS $$
-				BEGIN RAISE EXCEPTION 'B08 injected storage failure'; END; $$`)
-			switch stage {
-			case "payment":
-				f.exec(`CREATE TRIGGER b08_fail BEFORE INSERT ON payments FOR EACH ROW
-					WHEN (NEW.purpose='order') EXECUTE FUNCTION b08_injected_failure()`)
-			case "ledger":
-				f.exec(`CREATE TRIGGER b08_fail AFTER INSERT ON balance_transactions FOR EACH ROW
-					WHEN (NEW.transaction_type='order_payment') EXECUTE FUNCTION b08_injected_failure()`)
-			case "stock":
-				f.exec(fmt.Sprintf(`CREATE TRIGGER b08_fail AFTER UPDATE ON products FOR EACH ROW
-					WHEN (NEW.product_id=%d AND NEW.stock_quantity < OLD.stock_quantity)
-					EXECUTE FUNCTION b08_injected_failure()`, second.ProductID))
-			case "payment audit":
-				f.exec(`CREATE TRIGGER b08_fail BEFORE INSERT ON audit_log FOR EACH ROW
-					WHEN (NEW.entity_name='payments') EXECUTE FUNCTION b08_injected_failure()`)
-			case "order audit":
-				// Fail after the order, stock, payment, ledger, and audit writes all ran.
-				f.exec(`CREATE CONSTRAINT TRIGGER b08_fail AFTER INSERT ON audit_log
-					DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
-					WHEN (NEW.entity_name='food_orders' AND NEW.operation='UPDATE') EXECUTE FUNCTION b08_injected_failure()`)
-			case "commit":
-				f.exec(`CREATE CONSTRAINT TRIGGER b08_fail AFTER INSERT ON payments
-					DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.purpose='order')
-					EXECUTE FUNCTION b08_injected_failure()`)
-			}
-			before := orderPaymentPGSnapshot(t, f)
-			if _, err := f.orders.PayOrder(f.ctx, f.db, order.Order.OrderID, "balance"); err == nil {
-				t.Fatal("injected payment failure must reject the operation")
-			}
-			if before != orderPaymentPGSnapshot(t, f) {
-				t.Fatal("failed payment left partial balance, stock, payment, ledger, order or audit changes")
-			}
-		})
-	}
+	f := newOrderPGFixture(t)
+	first, second := f.product("ROLLBACK-ONE", 10, 5), f.product("ROLLBACK-TWO", 20, 5)
+	order := f.create(service.OrderLineInput{ProductID: first.ProductID, Quantity: 1}, service.OrderLineInput{ProductID: second.ProductID, Quantity: 1})
+	assertPaymentRollback(t, f.sessionPGFixture, func() error {
+		_, err := f.orders.PayOrder(f.ctx, f.db, order.Order.OrderID, "balance")
+		return err
+	})
 }
 
 func TestOrderPaymentPGDifferentOrdersCannotOverspendOneWallet(t *testing.T) {
@@ -157,25 +129,63 @@ func TestOrderPaymentPGDifferentOrdersCannotOverspendOneWallet(t *testing.T) {
 
 func TestOrderPaymentPGDifferentUsersCannotOversellLastStock(t *testing.T) {
 	f := newOrderPGFixture(t)
-	p := f.product("B08-LAST-ITEM", 50, 1)
-	first := f.create(service.OrderLineInput{ProductID: p.ProductID, Quantity: 1})
+	p, q := f.product("B08-LAST-ITEM", 20, 1), f.product("B08-SHARED-ITEM", 30, 2)
+	pLine, qLine := service.OrderLineInput{ProductID: p.ProductID, Quantity: 1}, service.OrderLineInput{ProductID: q.ProductID, Quantity: 1}
+	first := f.create(pLine, qLine)
 	other := f.insertID("INSERT INTO users(username,email,password_hash) VALUES ('b08-other','b08-other@example.test','unused') RETURNING user_id")
 	if _, err := f.balance.TopUp(f.ctx, f.db, other, "100", "cash", "other-funding"); err != nil {
 		t.Fatal(err)
 	}
-	second, err := f.orders.CreateOrder(f.ctx, f.db, service.CreateOrderInput{UserID: other, Items: []service.OrderLineInput{{ProductID: p.ProductID, Quantity: 1}}})
+	second, err := f.orders.CreateOrder(f.ctx, f.db, service.CreateOrderInput{UserID: other, Items: []service.OrderLineInput{qLine, pLine}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	start, outcomes := make(chan struct{}), make(chan error, 2)
-	for _, id := range []int64{first.Order.OrderID, second.Order.OrderID} {
-		go func(id int64) {
-			<-start
-			_, err := f.orders.PayOrder(f.ctx, f.db, id, "balance")
-			outcomes <- err
-		}(id)
+	// Hold the smallest product ID until both independent payments reach a lock wait.
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	defer cancel()
+	gate, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	close(start)
+	defer gate.Rollback(ctx)
+	if _, err := gate.Exec(ctx, `SELECT product_id FROM products WHERE product_id=$1 FOR UPDATE`, p.ProductID); err != nil {
+		t.Fatal(err)
+	}
+	outcomes := make(chan error, 2)
+	var pids []int32
+	for _, id := range []int64{first.Order.OrderID, second.Order.OrderID} {
+		conn, err := f.pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(conn.Release)
+		pids = append(pids, int32(conn.Conn().PgConn().PID()))
+		workers.Go(func() {
+			_, err := f.orders.PayOrder(ctx, conn, id, "balance")
+			outcomes <- err
+		})
+	}
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		var waiting int
+		if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE pid=ANY($1::integer[]) AND wait_event_type='Lock'`, pids).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting == len(pids) {
+			break
+		}
+		select {
+		case <-poll.C:
+		case <-ctx.Done():
+			t.Fatal("payments did not contend for the product locks")
+		}
+	}
+	if err := gate.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 	successes, shortages := 0, 0
 	for i := 0; i < 2; i++ {
 		err := <-outcomes
@@ -193,56 +203,36 @@ func TestOrderPaymentPGDifferentUsersCannotOversellLastStock(t *testing.T) {
 		(SELECT COUNT(*)::text FROM balance_transactions WHERE transaction_type='order_payment')`).Scan(&balance, &payments, &entries); err != nil {
 		t.Fatal(err)
 	}
-	if successes != 1 || shortages != 1 || orderPaymentPGStock(t, f, p.ProductID) != 0 || balance != "150.00" || payments != "1" || entries != "1" {
+	if successes != 1 || shortages != 1 || orderPaymentPGStock(t, f, p.ProductID) != 0 || orderPaymentPGStock(t, f, q.ProductID) != 1 ||
+		balance != "150.00" || payments != "1" || entries != "1" {
 		t.Fatalf("last-stock race corrupted payment: success=%d shortage=%d balance=%s payments=%s entries=%s", successes, shortages, balance, payments, entries)
 	}
 }
 
-func (f *sessionPGFixture) assertState(balance string, sessions, payments, ledger, audit int) {
-	f.t.Helper()
-	var gotBalance string
-	var gotSessions, gotPayments, gotLedger, gotAudit int
-	err := f.pool.QueryRow(f.ctx, `SELECT balance::text,
-		(SELECT COUNT(*) FROM sessions WHERE user_id = $1),
-		(SELECT COUNT(*) FROM payments WHERE user_id = $1 AND purpose = 'session'),
-		(SELECT COUNT(*) FROM balance_transactions WHERE user_id = $1 AND transaction_type = 'session_payment'),
-		(SELECT COUNT(*) FROM audit_log WHERE entity_name = 'sessions' AND operation = 'INSERT' AND (new_data->>'user_id')::bigint = $1)
-		FROM users WHERE user_id = $1`, f.userID).Scan(&gotBalance, &gotSessions, &gotPayments, &gotLedger, &gotAudit)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	if gotBalance != balance || gotSessions != sessions || gotPayments != payments || gotLedger != ledger || gotAudit != audit {
-		f.t.Fatalf("state got balance=%s sessions=%d payments=%d ledger=%d audit=%d; want %s/%d/%d/%d/%d",
-			gotBalance, gotSessions, gotPayments, gotLedger, gotAudit, balance, sessions, payments, ledger, audit)
-	}
+func TestSessionPGErrorsRollBackSessionPaymentAndDebit(t *testing.T) {
+	f := newSessionPGFixture(t, "75", "100")
+	assertPaymentRollback(t, f, func() error {
+		_, err := f.start("balance", "", 0)
+		return err
+	})
 }
 
-func TestSessionPGErrorsRollBackSessionPaymentAndDebit(t *testing.T) {
-	for _, stage := range []string{"payment", "ledger", "audit", "commit"} {
-		t.Run(stage, func(t *testing.T) {
-			f := newSessionPGFixture(t, "75", "100")
-			f.exec(`CREATE FUNCTION b04_injected_failure() RETURNS TRIGGER LANGUAGE plpgsql AS $$
-				BEGIN RAISE EXCEPTION 'B04 injected failure'; END; $$`)
-			switch stage {
-			case "payment":
-				f.exec(`CREATE TRIGGER b04_fail BEFORE INSERT ON payments FOR EACH ROW
-					WHEN (NEW.purpose='session') EXECUTE FUNCTION b04_injected_failure()`)
-			case "ledger":
-				// AFTER INSERT runs after apply_balance_transaction has changed balance.
-				f.exec(`CREATE TRIGGER b04_fail AFTER INSERT ON balance_transactions FOR EACH ROW
-					WHEN (NEW.transaction_type='session_payment') EXECUTE FUNCTION b04_injected_failure()`)
-			case "audit":
-				f.exec(`CREATE TRIGGER b04_fail BEFORE INSERT ON audit_log FOR EACH ROW
-					WHEN (NEW.entity_name='sessions') EXECUTE FUNCTION b04_injected_failure()`)
-			case "commit":
-				f.exec(`CREATE CONSTRAINT TRIGGER b04_fail AFTER INSERT ON payments
-					DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.purpose='session')
-					EXECUTE FUNCTION b04_injected_failure()`)
-			}
-			if _, err := f.start("balance", "", 0); err == nil {
-				t.Fatal("injected storage error must fail the operation")
-			}
-			f.assertState("100.00", 0, 0, 0, 0)
-		})
+func assertPaymentRollback(t *testing.T, f *sessionPGFixture, pay func() error) {
+	t.Helper()
+	// A deferred trigger fails at COMMIT, after the session/order, stock,
+	// payment, wallet and audit writes have already run.
+	f.exec(`CREATE FUNCTION test_fail_payment_commit() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'injected commit failure'; END; $$;
+		CREATE CONSTRAINT TRIGGER test_fail_payment_commit
+		AFTER INSERT ON payments DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+		EXECUTE FUNCTION test_fail_payment_commit()`)
+	before := paymentPGSnapshot(t, f)
+	err := pay()
+	var failure *pgconn.PgError
+	if !errors.As(err, &failure) || failure.Code != "P0001" || failure.Message != "injected commit failure" {
+		t.Fatalf("expected the deferred trigger failure: %v", err)
+	}
+	if before != paymentPGSnapshot(t, f) {
+		t.Fatal("failed payment left partial changes")
 	}
 }

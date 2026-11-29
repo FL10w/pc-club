@@ -36,12 +36,6 @@ type UpdateUserInput struct {
 	Status   *string `json:"status"`
 }
 
-type UserFilter struct {
-	Limit, Offset int
-	Status        *string
-	Search        *string
-}
-
 type UserService struct {
 	userRepo   repository.UserRepository
 	bcryptCost int
@@ -97,8 +91,8 @@ func (s *UserService) GetUser(ctx context.Context, db database.DB, id int64) (*m
 	return user, userError(err)
 }
 
-func (s *UserService) ListUsers(ctx context.Context, db database.DB, filter UserFilter) ([]model.User, error) {
-	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
+func (s *UserService) ListUsers(ctx context.Context, db database.DB, filter model.UserFilter) ([]model.User, error) {
+	if !validPagination(filter.Limit, filter.Offset) {
 		return nil, ErrInvalidCredentials
 	}
 	if filter.Status != nil && *filter.Status != "active" && *filter.Status != "blocked" {
@@ -111,7 +105,7 @@ func (s *UserService) ListUsers(ctx context.Context, db database.DB, filter User
 		}
 		filter.Search = &search
 	}
-	return s.userRepo.List(ctx, db, repository.UserFilter(filter))
+	return s.userRepo.List(ctx, db, filter)
 }
 
 func (s *UserService) GetBalance(ctx context.Context, db database.DB, id int64) (float64, error) {

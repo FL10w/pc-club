@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"time"
 
 	"myproject/internal/database"
 	"myproject/internal/model"
@@ -16,30 +18,17 @@ type TariffRepository interface {
 	GetTariffByID(ctx context.Context, db database.DB, id int64) (*model.Tariff, error)
 
 	CreateDiscount(ctx context.Context, db database.DB, d *model.Discount) (int64, error)
-	GetDiscountByCode(ctx context.Context, db database.DB, code string) (*model.Discount, error)
+	GetSessionDiscount(ctx context.Context, db database.DB, code string, basePrice float64) (*SessionDiscount, error)
 	GetTariffByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.Tariff, error)
-	ListTariffs(ctx context.Context, db database.DB, filter TariffFilter) ([]model.Tariff, error)
+	ListTariffs(ctx context.Context, db database.DB, filter model.TariffFilter) ([]model.Tariff, error)
 	TariffHasSessions(ctx context.Context, db database.DB, id int64) (bool, error)
 	UpdateTariff(ctx context.Context, db database.DB, t *model.Tariff) error
 	DeleteTariff(ctx context.Context, db database.DB, id int64) error
 	GetDiscountByID(ctx context.Context, db database.DB, id int64) (*model.Discount, error)
 	GetDiscountByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.Discount, error)
-	ListDiscounts(ctx context.Context, db database.DB, filter DiscountFilter) ([]model.Discount, error)
+	ListDiscounts(ctx context.Context, db database.DB, filter model.DiscountFilter) ([]model.Discount, error)
 	UpdateDiscount(ctx context.Context, db database.DB, d *model.Discount) error
 	DeleteDiscount(ctx context.Context, db database.DB, id int64) error
-}
-
-type TariffFilter struct {
-	Limit, Offset int
-	ZoneID        *int64
-	IsActive      *bool
-}
-
-type DiscountFilter struct {
-	Limit, Offset int
-	ZoneID        *int64
-	IsActive      *bool
-	DiscountType  *string
 }
 
 const (
@@ -58,8 +47,7 @@ const (
 	discountsInsert = `
 		INSERT INTO discounts (zone_id, name, code, discount_type, value, max_discount_amount, min_duration_minutes, valid_from, valid_to, is_active)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING discount_id, zone_id, name, code, discount_type, value, max_discount_amount, min_duration_minutes, valid_from, valid_to, is_active, created_at, updated_at`
-	discountsByCode = `SELECT discount_id, zone_id, name, code, discount_type, value, max_discount_amount, min_duration_minutes, valid_from, valid_to, is_active, created_at, updated_at
-		FROM discounts WHERE UPPER(code) = UPPER($1)`
+
 	discountsByID = `SELECT discount_id, zone_id, name, code, discount_type, value, max_discount_amount, min_duration_minutes, valid_from, valid_to, is_active, created_at, updated_at
 		FROM discounts WHERE discount_id=$1`
 	discountsList = `SELECT discount_id, zone_id, name, code, discount_type, value, max_discount_amount, min_duration_minutes, valid_from, valid_to, is_active, created_at, updated_at
@@ -114,8 +102,28 @@ func (r *pgTariffRepository) CreateDiscount(ctx context.Context, db database.DB,
 	return id, err
 }
 
-func (r *pgTariffRepository) GetDiscountByCode(ctx context.Context, db database.DB, code string) (*model.Discount, error) {
-	return scanDiscount(db.QueryRow(ctx, discountsByCode+" FOR SHARE", code))
+type SessionDiscount struct {
+	DiscountID                 int64
+	ZoneID, MinDurationMinutes sql.NullInt64
+	ValidFrom                  time.Time
+	ValidTo                    sql.NullTime
+	IsActive                   bool
+	Amount                     sql.NullFloat64 // NULL if a stored discount value is NaN.
+}
+
+// Read the discount and its calculated amount while holding the same row lock.
+func (r *pgTariffRepository) GetSessionDiscount(ctx context.Context, db database.DB, code string, basePrice float64) (*SessionDiscount, error) {
+	var d SessionDiscount
+	err := db.QueryRow(ctx, `SELECT discount_id, zone_id, min_duration_minutes, valid_from, valid_to, is_active,
+		CASE WHEN value <> 'NaN'::numeric AND max_discount_amount IS DISTINCT FROM 'NaN'::numeric
+			THEN public.calculate_discount_amount($2, discount_type, value, max_discount_amount) END
+		FROM public.discounts WHERE UPPER(code) = UPPER($1) FOR SHARE`, code, money.Format(basePrice)).Scan(
+		&d.DiscountID, &d.ZoneID, &d.MinDurationMinutes, &d.ValidFrom, &d.ValidTo, &d.IsActive, &d.Amount,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
 }
 
 func scanDiscount(row pgx.Row) (*model.Discount, error) {
@@ -134,7 +142,7 @@ func (r *pgTariffRepository) GetTariffByIDForUpdate(ctx context.Context, db data
 	return scanTariff(db.QueryRow(ctx, tariffsSelectByID+" FOR UPDATE", id))
 }
 
-func (r *pgTariffRepository) ListTariffs(ctx context.Context, db database.DB, filter TariffFilter) ([]model.Tariff, error) {
+func (r *pgTariffRepository) ListTariffs(ctx context.Context, db database.DB, filter model.TariffFilter) ([]model.Tariff, error) {
 	rows, err := db.Query(ctx, tariffsList, filter.ZoneID, filter.IsActive, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err
@@ -188,7 +196,7 @@ func (r *pgTariffRepository) GetDiscountByIDForUpdate(ctx context.Context, db da
 	return scanDiscount(db.QueryRow(ctx, discountsByID+" FOR UPDATE", id))
 }
 
-func (r *pgTariffRepository) ListDiscounts(ctx context.Context, db database.DB, filter DiscountFilter) ([]model.Discount, error) {
+func (r *pgTariffRepository) ListDiscounts(ctx context.Context, db database.DB, filter model.DiscountFilter) ([]model.Discount, error) {
 	rows, err := db.Query(ctx, discountsList, filter.ZoneID, filter.IsActive, filter.DiscountType, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err

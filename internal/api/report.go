@@ -2,7 +2,7 @@ package api
 
 import (
 	"context"
-	"encoding/json"
+
 	"errors"
 	"net/http"
 	"net/url"
@@ -11,6 +11,7 @@ import (
 	"myproject/internal/api/httpx"
 	"myproject/internal/database"
 	"myproject/internal/di"
+	"myproject/internal/model"
 	"myproject/internal/service"
 )
 
@@ -21,7 +22,7 @@ func registerReportRoutes(mux httpx.Routes, c *di.Container) {
 }
 
 func registerReport[Row any](mux httpx.Routes, c *di.Container, path string,
-	query func(*service.ReportService, context.Context, database.DB, service.ReportFilter) ([]Row, error),
+	query func(*service.ReportService, context.Context, database.DB, model.ReportFilter) ([]Row, error),
 ) {
 	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 		filter, err := reportFilterFromRequest(r)
@@ -39,8 +40,8 @@ func registerReport[Row any](mux httpx.Routes, c *di.Container, path string,
 	mux.HandleFunc(path, httpx.MethodNotAllowed("GET, HEAD"))
 }
 
-func reportFilterFromRequest(r *http.Request) (service.ReportFilter, error) {
-	var f service.ReportFilter
+func reportFilterFromRequest(r *http.Request) (model.ReportFilter, error) {
+	var f model.ReportFilter
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return f, errors.New("invalid report query encoding")
@@ -57,16 +58,12 @@ func reportFilterFromRequest(r *http.Request) (service.ReportFilter, error) {
 		name  string
 		value *time.Time
 	}{{"from", &f.From}, {"to", &f.To}} {
-		raw, _ := json.Marshal(query.Get(field.name))
-		if !httpx.ValidTimestamp(raw) {
+		*field.value, err = httpx.ParseTimestamp(query.Get(field.name))
+		if err != nil {
 			return f, errors.New("from and to are required RFC3339 timestamps with a valid time zone")
 		}
-		*field.value, err = time.Parse(time.RFC3339Nano, query.Get(field.name))
-		if err != nil {
-			return f, errors.New("invalid report timestamp")
-		}
 	}
-	f.Limit, f.Offset, err = httpx.Pagination(r)
+	f.Limit, f.Offset, err = httpx.Pagination(query)
 	if err != nil {
 		return f, err
 	}

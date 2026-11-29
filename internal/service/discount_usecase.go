@@ -49,13 +49,6 @@ type UpdateDiscountInput struct {
 	IsActive                        *bool
 }
 
-type DiscountFilter struct {
-	Limit, Offset int
-	ZoneID        *int64
-	IsActive      *bool
-	DiscountType  *string
-}
-
 type DiscountService struct {
 	tariffRepo repository.TariffRepository
 	zoneRepo   repository.ZoneRepository
@@ -95,14 +88,14 @@ func (s *DiscountService) GetDiscount(ctx context.Context, db database.DB, id in
 	return d, discountError(err)
 }
 
-func (s *DiscountService) ListDiscounts(ctx context.Context, db database.DB, filter DiscountFilter) ([]model.Discount, error) {
-	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
+func (s *DiscountService) ListDiscounts(ctx context.Context, db database.DB, filter model.DiscountFilter) ([]model.Discount, error) {
+	if !validPagination(filter.Limit, filter.Offset) {
 		return nil, ErrInvalidPagination
 	}
 	if (filter.ZoneID != nil && *filter.ZoneID <= 0) || (filter.DiscountType != nil && !validDiscountType(*filter.DiscountType)) {
 		return nil, ErrInvalidDiscountFilter
 	}
-	return s.tariffRepo.ListDiscounts(ctx, db, repository.DiscountFilter{Limit: filter.Limit, Offset: filter.Offset, ZoneID: filter.ZoneID, IsActive: filter.IsActive, DiscountType: filter.DiscountType})
+	return s.tariffRepo.ListDiscounts(ctx, db, filter)
 }
 
 func (s *DiscountService) UpdateDiscount(ctx context.Context, db database.DB, id int64, input UpdateDiscountInput) (*model.Discount, error) {
@@ -210,7 +203,7 @@ func applyDiscountUpdate(d *model.Discount, i UpdateDiscountInput) error {
 }
 
 func validateDiscountData(d *model.Discount) error {
-	if !validPricingText(d.Name, 100) || !validPricingText(d.Code, 40) || !validDiscountType(d.DiscountType) ||
+	if !validRequiredText(d.Name, 100) || !validRequiredText(d.Code, 40) || !validDiscountType(d.DiscountType) ||
 		!validPricingMoney(d.Value, false) || (d.DiscountType == "percent" && d.Value > 100) ||
 		(d.ZoneID.Valid && d.ZoneID.Int64 <= 0) || (d.MaxDiscountAmount.Valid && !validPricingMoney(d.MaxDiscountAmount.Float64, true)) ||
 		(d.MinDurationMinutes.Valid && (d.MinDurationMinutes.Int64 < 1 || d.MinDurationMinutes.Int64 > 2147483647)) ||

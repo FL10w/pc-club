@@ -2,20 +2,13 @@ package repository
 
 import (
 	"context"
-	"time"
 
 	"myproject/internal/database"
 	"myproject/internal/model"
 )
 
-type AvailabilityFilter struct {
-	StartsAt, EndsAt time.Time
-	ZoneID           *int64
-	Limit, Offset    int
-}
-
 type AvailabilityRepository interface {
-	FindAvailablePlaces(context.Context, database.DB, AvailabilityFilter) ([]model.AvailablePlace, error)
+	FindAvailablePlaces(context.Context, database.DB, model.AvailabilityFilter) ([]model.AvailablePlace, error)
 }
 
 // The SQL function owns availability rules and can be inlined by PostgreSQL,
@@ -29,7 +22,7 @@ type pgAvailabilityRepository struct{}
 
 func NewAvailabilityRepository() AvailabilityRepository { return &pgAvailabilityRepository{} }
 
-func (r *pgAvailabilityRepository) FindAvailablePlaces(ctx context.Context, db database.DB, filter AvailabilityFilter) ([]model.AvailablePlace, error) {
+func (r *pgAvailabilityRepository) FindAvailablePlaces(ctx context.Context, db database.DB, filter model.AvailabilityFilter) ([]model.AvailablePlace, error) {
 	rows, err := db.Query(ctx, availablePlacesSelect, filter.StartsAt, filter.EndsAt, filter.ZoneID, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err

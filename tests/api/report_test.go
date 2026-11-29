@@ -3,6 +3,7 @@
 package api_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"testing"
@@ -29,7 +30,8 @@ func TestOperationalReportsHTTPUseProductionRoutesAndReadRealAggregates(t *testi
 	now := time.Now().UTC().Truncate(time.Second)
 	starts := now.Add(2 * time.Hour)
 	requestJSON(t, server, "POST", "/api/reservations", fmt.Sprintf(`{"user_id":%d,"place_id":%d,"starts_at":%q,"ends_at":%q}`, user.UserID, place.PlaceID, starts.Format(time.RFC3339), starts.Add(time.Hour).Format(time.RFC3339)), nil, 201, nil)
-	query := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)}}
+	queryZone := time.FixedZone("UTC-03:30", -3*60*60-30*60)
+	query := url.Values{"from": {now.Add(-time.Hour).In(queryZone).Format(time.RFC3339)}, "to": {now.Add(time.Hour).In(queryZone).Format(time.RFC3339)}}
 	var before, after int
 	if err := c.DB.QueryRow(t.Context(), "SELECT count(*) FROM audit_log").Scan(&before); err != nil {
 		t.Fatal(err)
@@ -53,6 +55,14 @@ func TestOperationalReportsHTTPUseProductionRoutesAndReadRealAggregates(t *testi
 	requestJSON(t, server, "GET", "/api/reports/tariff-usage?"+query.Encode(), "", nil, 200, &usage)
 	if len(usage) != 1 || usage[0].TariffID != tariff.TariffID || usage[0].SessionCount != 1 || usage[0].UniqueUsers != 1 || usage[0].ActiveSessions != 1 || usage[0].BookedMinutes != 60 || usage[0].SharePercent == nil || *usage[0].SharePercent != 100 {
 		t.Fatalf("wrong tariff usage: %+v", usage)
+	}
+	query.Set("offset", "100")
+	for _, report := range []string{"zone-utilization", "reservation-trends", "tariff-usage"} {
+		var page json.RawMessage
+		requestJSON(t, server, "GET", "/api/reports/"+report+"?"+query.Encode(), "", nil, 200, &page)
+		if string(page) != "[]" {
+			t.Fatalf("%s empty page: %s", report, page)
+		}
 	}
 	requestJSON(t, server, "GET", "/api/reports/tariff-usage?from=bad&to=bad", "", nil, 400, nil)
 	requestJSON(t, server, "POST", "/api/reports/tariff-usage", "", nil, 405, nil)

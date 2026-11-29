@@ -12,9 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Install applies the schema to an empty test database. Both tests/service
-// and tests/api run with their working directory two levels below the module root.
-func Install(t *testing.T, ctx context.Context, conn *pgx.Conn) {
+// Both tests/service and tests/api run two levels below the module root.
+func install(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 	t.Helper()
 	manifest := filepath.Join("..", "..", "SQL_Scripts", "install.sql")
 	data, err := os.ReadFile(manifest)

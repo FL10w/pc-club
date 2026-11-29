@@ -3,84 +3,24 @@
 package api_test
 
 import (
-	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"os"
+
 	"strings"
 	"testing"
-	"time"
 
 	"myproject/internal/api"
 	"myproject/internal/config"
 	"myproject/internal/di"
 	"myproject/tests/testdb"
-
-	"github.com/jackc/pgx/v5"
 )
 
-// This fixture installs the same scripts as install.sql in a generated DB.
-// It never installs tables into the database named by TEST_POSTGRES_URL.
 func setupAPI(t *testing.T) (*di.Container, *httptest.Server) {
 	t.Helper()
-	dsn := os.Getenv("TEST_POSTGRES_URL")
-	if dsn == "" {
-		t.Skip("set TEST_POSTGRES_URL to a test PostgreSQL role with CREATEDB")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	t.Cleanup(cancel)
-	admin, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close(context.Background()) })
-	var entropy [12]byte
-	if _, err := rand.Read(entropy[:]); err != nil {
-		t.Fatal(err)
-	}
-	name := "pcclub_b12_http_" + hex.EncodeToString(entropy[:])
-	quoted := pgx.Identifier{name}.Sanitize()
-	if _, err := admin.Exec(ctx, "CREATE DATABASE "+quoted); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if !strings.HasPrefix(name, "pcclub_b12_http_") || len(name) != len("pcclub_b12_http_")+24 {
-			t.Error("refusing to drop unowned database")
-			return
-		}
-		cleanupCtx, done := context.WithTimeout(context.Background(), 15*time.Second)
-		defer done()
-		if _, err := admin.Exec(cleanupCtx, "DROP DATABASE "+quoted+" WITH (FORCE)"); err != nil {
-			t.Errorf("drop isolated HTTP database: %v", err)
-		}
-	})
-	pgConfig, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pgConfig.Database = name
-	conn, err := pgx.ConnectConfig(ctx, pgConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	testdb.Install(t, ctx, conn)
-	// ConnConfig.ConnString retains the original DSN even after Database changes.
-	// Explicitly point DI at the generated database as well as the setup connection.
-	isolatedDSN := dsn + " dbname=" + name
-	if parsed, err := url.Parse(dsn); err == nil && (parsed.Scheme == "postgres" || parsed.Scheme == "postgresql") {
-		parsed.Path, parsed.RawPath = "/"+name, ""
-		query := parsed.Query()
-		query.Del("dbname")
-		parsed.RawQuery = query.Encode()
-		isolatedDSN = parsed.String()
-	}
-	c, err := di.NewContainer(ctx, &config.Config{PostgresURL: isolatedDSN, BcryptCost: 4})
+	ctx, dsn := testdb.New(t)
+	c, err := di.NewContainer(ctx, &config.Config{PostgresURL: dsn, BcryptCost: 4})
 	if err != nil {
 		t.Fatal(err)
 	}

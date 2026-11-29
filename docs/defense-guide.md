@@ -1,6 +1,8 @@
 # Защита: что показать
 
-Откройте [ER-модель](database-design.md), Swagger и на отдельной учебной БД выполните `python tests/scripts/verify_demo.py`. Скрипт печатает ID созданных объектов.
+## 1. Три сценария одним запуском
+
+Коротко покажите [ER-модель](database-design.md). Затем по [README](../README.md) откройте Swagger и на учебной БД запустите `python tests/scripts/verify_demo.py`. Скрипт печатает ID созданных объектов.
 
 1. **Кошелёк:** пополнение на 100 с повтором того же `Idempotency-Key`; деньги приходят один раз.
 2. **Бронь → игра:** подтверждение, оплата сессии на 75 и завершение. Повтор завершения не создаёт новый платёж.
@@ -8,9 +10,9 @@
 
 Go задаёт границы транзакции, PostgreSQL проверяет ограничения, меняет баланс и склад, пишет аудит.
 
-## Конфликт и полный откат
+## 2. Гонка и полный откат
 
-Задайте `TEST_POSTGRES_URL` на отдельную тестовую PostgreSQL и запустите из корня проекта:
+Задайте `TEST_POSTGRES_URL` на отдельную тестовую PostgreSQL под ролью с `CREATEDB` и правом установить `btree_gist`. Запустите из корня проекта:
 
 ```sh
 go test -tags integration ./tests/api ./tests/service -run 'TestConcurrentBookingsHaveOneWinner|TestOrderPaymentPGErrorsRollBackAllChanges' -count=1 -v
@@ -19,7 +21,7 @@ go test -tags integration ./tests/api ./tests/service -run 'TestConcurrentBookin
 - **Гонка:** независимые подключения претендуют на один интервал; фиксируется одна бронь. Объясните блокировку места, `EXCLUDE` и `READ COMMITTED` после ожидания.
 - **Откат:** ошибка после уже сделанных записей отменяет изменения заказа, платежа, склада, кошелька и аудита. Отказ при нулевом балансе сам по себе этого не показывает. Отдельный [тест deadlock](../tests/service/transaction_retry_integration_test.go) показывает повтор прерванной транзакции, а не повтор после неизвестного исхода `COMMIT`.
 
-## Аудит, отчёт и индекс
+## 3. Отчёт и один план до/после
 
 Под владельцем БД: `SELECT entity_name, operation, changed_at, old_data, new_data FROM audit_log WHERE entity_name IN ('reservations','payments') ORDER BY audit_id DESC LIMIT 10;`
 

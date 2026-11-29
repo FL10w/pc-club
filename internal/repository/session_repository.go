@@ -15,15 +15,9 @@ type SessionRepository interface {
 	GetActiveSessionByUser(ctx context.Context, db database.DB, userID int64) (*model.Session, error)
 	GetSessionByID(ctx context.Context, db database.DB, sessionID int64) (*model.Session, error)
 	GetSessionByIDForUpdate(ctx context.Context, db database.DB, sessionID int64) (*model.Session, error)
-	ListSessions(ctx context.Context, db database.DB, filter SessionFilter) ([]model.Session, error)
+	ListSessions(ctx context.Context, db database.DB, filter model.SessionFilter) ([]model.Session, error)
 	StartSession(ctx context.Context, db database.DB, s *model.Session) (int64, error)
 	CompleteSession(ctx context.Context, db database.DB, sessionID int64, endedAt time.Time) (int64, error)
-}
-
-type SessionFilter struct {
-	Limit, Offset                            int
-	UserID, PlaceID, TariffID, ReservationID *int64
-	Status                                   *string
 }
 
 const sessionColumns = `session_id, user_id, place_id, tariff_id, reservation_id, discount_id, duration_minutes, started_at, planned_end_at, ended_at, base_price, discount_amount, total_price, status, created_at, updated_at`
@@ -89,7 +83,7 @@ func (r *pgSessionRepository) GetSessionByIDForUpdate(ctx context.Context, db da
 	return scanSession(db.QueryRow(ctx, sessionByID+" FOR UPDATE", id))
 }
 
-func (r *pgSessionRepository) ListSessions(ctx context.Context, db database.DB, filter SessionFilter) ([]model.Session, error) {
+func (r *pgSessionRepository) ListSessions(ctx context.Context, db database.DB, filter model.SessionFilter) ([]model.Session, error) {
 	rows, err := db.Query(ctx, sessionsList, filter.UserID, filter.PlaceID, filter.TariffID, filter.ReservationID, filter.Status, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err

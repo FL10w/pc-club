@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -80,7 +81,7 @@ func (h tariffHandlers) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h tariffHandlers) list(w http.ResponseWriter, r *http.Request) {
-	filter, err := tariffFilterFromRequest(r)
+	filter, err := tariffFilter(r.URL.Query())
 	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
 		return
@@ -153,23 +154,23 @@ func (h tariffHandlers) delete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func tariffFilterFromRequest(r *http.Request) (service.TariffFilter, error) {
-	var filter service.TariffFilter
+func tariffFilter(query url.Values) (model.TariffFilter, error) {
+	var filter model.TariffFilter
 	var err error
-	filter.Limit, filter.Offset, err = httpx.Pagination(r)
+	filter.Limit, filter.Offset, err = httpx.Pagination(query)
 	if err != nil {
 		return filter, err
 	}
-	filter.ZoneID, err = pricingZoneFilter(r)
+	filter.ZoneID, err = pricingZoneFilter(query)
 	if err != nil {
 		return filter, err
 	}
-	filter.IsActive, err = httpx.ActiveFilter(r)
+	filter.IsActive, err = httpx.ActiveFilter(query)
 	return filter, err
 }
 
-func pricingZoneFilter(r *http.Request) (*int64, error) {
-	values, present := r.URL.Query()["zone_id"]
+func pricingZoneFilter(query url.Values) (*int64, error) {
+	values, present := query["zone_id"]
 	if !present {
 		return nil, nil
 	}

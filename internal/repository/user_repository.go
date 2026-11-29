@@ -14,17 +14,11 @@ type UserRepository interface {
 	Create(ctx context.Context, db database.DB, u *model.User) (int64, error)
 	GetByID(ctx context.Context, db database.DB, id int64) (*model.User, error)
 	GetByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.User, error)
-	List(ctx context.Context, db database.DB, filter UserFilter) ([]model.User, error)
+	List(ctx context.Context, db database.DB, filter model.UserFilter) ([]model.User, error)
 	GetByUsername(ctx context.Context, db database.DB, username string) (*model.User, error)
 
 	Update(ctx context.Context, db database.DB, u *model.User) error
 	Delete(ctx context.Context, db database.DB, id int64) error
-}
-
-type UserFilter struct {
-	Limit, Offset int
-	Status        *string
-	Search        *string
 }
 
 const usersInsert = `
@@ -92,7 +86,7 @@ func (r *pgUserRepository) GetByIDForUpdate(ctx context.Context, db database.DB,
 	return u, err
 }
 
-func (r *pgUserRepository) List(ctx context.Context, db database.DB, filter UserFilter) ([]model.User, error) {
+func (r *pgUserRepository) List(ctx context.Context, db database.DB, filter model.UserFilter) ([]model.User, error) {
 	rows, err := db.Query(ctx, usersList, filter.Status, filter.Search, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err

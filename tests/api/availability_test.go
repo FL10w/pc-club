@@ -3,6 +3,7 @@
 package api_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"myproject/internal/api/club"
 	"myproject/internal/api/pricing"
 	"myproject/internal/api/sales"
+	"myproject/internal/model"
 )
 
 func TestAvailabilityHTTPReflectsBookingsSessionsAndReadOnlyState(t *testing.T) {
@@ -32,8 +34,9 @@ func TestAvailabilityHTTPReflectsBookingsSessionsAndReadOnlyState(t *testing.T) 
 		}
 		requestJSON(t, server, "POST", "/api/devices", fmt.Sprintf(`{"place_id":%d,"cpu":"CPU","gpu":"GPU","ram_gb":32,"status":%q}`, places[i].PlaceID, status), nil, 201, nil)
 	}
+	queryZone := time.FixedZone("UTC+03:00", 3*60*60)
 	searchPath := func(start, end time.Time, zoneID *int64) string {
-		values := url.Values{"starts_at": {start.Format(time.RFC3339Nano)}, "ends_at": {end.Format(time.RFC3339Nano)}, "limit": {"50"}, "offset": {"0"}}
+		values := url.Values{"starts_at": {start.In(queryZone).Format(time.RFC3339Nano)}, "ends_at": {end.In(queryZone).Format(time.RFC3339Nano)}, "limit": {"50"}, "offset": {"0"}}
 		if zoneID != nil {
 			values.Set("zone_id", strconv.FormatInt(*zoneID, 10))
 		}
@@ -41,8 +44,28 @@ func TestAvailabilityHTTPReflectsBookingsSessionsAndReadOnlyState(t *testing.T) 
 	}
 	start := time.Now().UTC().Truncate(time.Microsecond).Add(2 * time.Hour)
 	end := start.Add(time.Hour)
-	var found club.AvailabilityResponse
-	requestJSON(t, server, "GET", searchPath(start, end, nil), "", nil, 200, &found)
+	var wire struct {
+		Places []map[string]json.RawMessage `json:"places"`
+	}
+	var payload json.RawMessage
+	requestJSON(t, server, "GET", searchPath(start, end, nil), "", nil, 200, &payload)
+	if err := json.Unmarshal(payload, &wire); err != nil {
+		t.Fatal(err)
+	}
+	for _, place := range wire.Places {
+		if len(place) != 8 {
+			t.Fatalf("unexpected availability fields: %v", place)
+		}
+		for _, key := range []string{"place_id", "zone_id", "zone_name", "place_number", "device_id", "cpu", "gpu", "ram_gb"} {
+			if _, ok := place[key]; !ok {
+				t.Fatalf("missing availability field %q", key)
+			}
+		}
+	}
+	var found model.AvailabilityResult
+	if err := json.Unmarshal(payload, &found); err != nil {
+		t.Fatal(err)
+	}
 	if len(found.Places) != 2 || found.Places[0].PlaceID != places[0].PlaceID || found.Places[1].PlaceID != places[1].PlaceID ||
 		!found.StartsAt.Equal(start) || !found.EndsAt.Equal(end) || found.Places[0].ZoneName != zone.Name || found.Places[0].DeviceID <= 0 || found.Places[0].RamGB != 32 {
 		t.Fatalf("incorrect available projection: %+v", found)

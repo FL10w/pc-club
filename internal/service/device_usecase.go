@@ -52,12 +52,6 @@ type UpdateDeviceInput struct {
 	Status             *string
 }
 
-type DeviceFilter struct {
-	Limit, Offset int
-	PlaceID       *int64
-	Status        *string
-}
-
 type DeviceService struct{ zoneRepo repository.ZoneRepository }
 
 func NewDeviceService(zoneRepo repository.ZoneRepository) *DeviceService {
@@ -120,16 +114,14 @@ func (s *DeviceService) GetDevice(ctx context.Context, db database.DB, id int64)
 	return device, deviceError(err)
 }
 
-func (s *DeviceService) ListDevices(ctx context.Context, db database.DB, filter DeviceFilter) ([]model.Device, error) {
-	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
+func (s *DeviceService) ListDevices(ctx context.Context, db database.DB, filter model.DeviceFilter) ([]model.Device, error) {
+	if !validPagination(filter.Limit, filter.Offset) {
 		return nil, ErrInvalidPagination
 	}
 	if (filter.PlaceID != nil && *filter.PlaceID <= 0) || (filter.Status != nil && !validDeviceStatus(*filter.Status)) {
 		return nil, ErrInvalidDeviceFilter
 	}
-	return s.zoneRepo.ListDevices(ctx, db, repository.DeviceFilter{
-		Limit: filter.Limit, Offset: filter.Offset, PlaceID: filter.PlaceID, Status: filter.Status,
-	})
+	return s.zoneRepo.ListDevices(ctx, db, filter)
 }
 
 func (s *DeviceService) UpdateDevice(ctx context.Context, db database.DB, id int64, input UpdateDeviceInput) (*model.Device, error) {

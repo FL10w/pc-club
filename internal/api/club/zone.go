@@ -68,17 +68,17 @@ func (h zoneHandlers) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h zoneHandlers) list(w http.ResponseWriter, r *http.Request) {
-	_, limit, offset, err := httpx.ListParams(r)
+	query, limit, offset, err := httpx.ListParams(r)
 	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	active, err := httpx.ActiveFilter(r)
+	active, err := httpx.ActiveFilter(query)
 	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	zones, err := h.container.Zones.ListZones(r.Context(), h.container.DB, service.ZoneFilter{
+	zones, err := h.container.Zones.ListZones(r.Context(), h.container.DB, model.ZoneFilter{
 		Limit: limit, Offset: offset, IsActive: active,
 	})
 	if err != nil {

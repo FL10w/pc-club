@@ -176,8 +176,8 @@ func (h reservationHandlers) changeStatus(w http.ResponseWriter, r *http.Request
 	httpx.JSON(w, http.StatusOK, publicReservation(reservation))
 }
 
-func reservationFilterFromRequest(r *http.Request) (service.ReservationFilter, error) {
-	var filter service.ReservationFilter
+func reservationFilterFromRequest(r *http.Request) (model.ReservationFilter, error) {
+	var filter model.ReservationFilter
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return filter, errors.New("invalid query encoding")
@@ -192,7 +192,7 @@ func reservationFilterFromRequest(r *http.Request) (service.ReservationFilter, e
 			return filter, errors.New("provide each reservation filter once")
 		}
 	}
-	filter.Limit, filter.Offset, err = httpx.Pagination(r)
+	filter.Limit, filter.Offset, err = httpx.Pagination(query)
 	if err != nil {
 		return filter, err
 	}

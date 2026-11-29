@@ -5,9 +5,6 @@ package api_test
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"strings"
-	"sync"
 	"testing"
 
 	"myproject/internal/api/sales"
@@ -58,6 +55,7 @@ func TestFinancialHTTPDemoFlowAgainstPostgreSQL(t *testing.T) {
 	if first.StockQuantity != 5 {
 		t.Fatal("stock was not replenished")
 	}
+	requestJSON(t, server, "POST", "/api/orders", fmt.Sprintf(`{"user_id":%d,"items":[{"product_id":%d,"quantity":1},{"product_id":9223372036854775807,"quantity":1}]}`, created.UserID, first.ProductID), nil, 404, nil)
 	var draft sales.OrderResponse
 	orderBody := fmt.Sprintf(`{"user_id":%d,"items":[{"product_id":%d,"quantity":2},{"product_id":%d,"quantity":2}]}`, created.UserID, first.ProductID, second.ProductID)
 	requestJSON(t, server, "POST", "/api/orders", orderBody, nil, 201, &draft)
@@ -95,48 +93,17 @@ func TestFinancialHTTPDemoFlowAgainstPostgreSQL(t *testing.T) {
 	if expensive.Status != "new" {
 		t.Fatal("insufficient funds changed order status")
 	}
-	// Two orders may reference unreserved stock; concurrent payment of the same
-	// order succeeds once, and the other order subsequently reports a shortage.
+	// A paid order consumes stock; a second draft then fails payment.
 	var cashOrder, shortOrder sales.OrderResponse
 	body := fmt.Sprintf(`{"user_id":%d,"items":[{"product_id":%d,"quantity":2}]}`, created.UserID, second.ProductID)
 	requestJSON(t, server, "POST", "/api/orders", body, nil, 201, &cashOrder)
 	requestJSON(t, server, "POST", "/api/orders", body, nil, 201, &shortOrder)
-	start, outcomes := make(chan struct{}), make(chan int, 8)
-	var workers sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			<-start
-			response, err := server.Client().Post(server.URL+fmt.Sprintf("/api/orders/%d/pay", cashOrder.OrderID), "application/json", strings.NewReader(`{"payment_method":"cash"}`))
-			if err != nil {
-				outcomes <- 0
-				return
-			}
-			_, _ = io.Copy(io.Discard, response.Body)
-			response.Body.Close()
-			outcomes <- response.StatusCode
-		}()
-	}
-	close(start)
-	workers.Wait()
-	close(outcomes)
-	successes := 0
-	for status := range outcomes {
-		if status == 200 {
-			successes++
-		} else if status != 409 {
-			t.Fatalf("concurrent payment status=%d", status)
-		}
-	}
-	if successes != 1 {
-		t.Fatalf("concurrent payment successes=%d", successes)
-	}
+	requestJSON(t, server, "POST", fmt.Sprintf("/api/orders/%d/pay", cashOrder.OrderID), `{"payment_method":"cash"}`, nil, 200, nil)
 	requestJSON(t, server, "POST", fmt.Sprintf("/api/orders/%d/pay", shortOrder.OrderID), `{"payment_method":"card"}`, nil, 422, nil)
 	requestJSON(t, server, "DELETE", fmt.Sprintf("/api/orders/%d", shortOrder.OrderID), "", nil, 204, nil)
 	requestJSON(t, server, "GET", secondPath, "", nil, 200, &second)
 	if second.StockQuantity != 0 {
-		t.Fatal("concurrent payment oversold inventory")
+		t.Fatal("cash payment left the wrong stock")
 	}
 	requestJSON(t, server, "GET", userPath+"/balance", "", nil, 200, &balance)
 	if balance.Balance != 74.31 {

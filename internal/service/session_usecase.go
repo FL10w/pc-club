@@ -39,12 +39,6 @@ var (
 	ErrReservationNotApplicable = errors.New("бронирование не подходит по владельцу, месту, времени или статусу")
 )
 
-type SessionFilter struct {
-	Limit, Offset                            int
-	UserID, PlaceID, TariffID, ReservationID *int64
-	Status                                   *string
-}
-
 type SessionService struct {
 	sessionRepo     repository.SessionRepository
 	userRepo        repository.UserRepository
@@ -207,18 +201,17 @@ func (s *SessionService) startSession(ctx context.Context, db database.DB, userI
 	basePrice := money.Round2(tariff.Price)
 	discountAmount := 0.0
 	var discountID sql.NullInt64
-	var discount *model.Discount
+	var discount *repository.SessionDiscount
 
 	if discountCode != "" {
-		disc, err := s.tariffRepo.GetDiscountByCode(ctx, tx, discountCode)
+		discount, err = s.tariffRepo.GetSessionDiscount(ctx, tx, discountCode, basePrice)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil, ErrDiscountNotApplicable
 			}
 			return nil, err
 		}
-		discount = disc
-		discountID = sql.NullInt64{Int64: disc.DiscountID, Valid: true}
+
 	}
 
 	// Capture the actual start after every possibly blocking pricing read.
@@ -232,10 +225,8 @@ func (s *SessionService) startSession(ctx context.Context, db database.DB, userI
 		if err := validateDiscount(discount, place.ZoneID, durationMinutes, startedAt); err != nil {
 			return nil, err
 		}
-		discountAmount, err = calculateDiscount(basePrice, discount.DiscountType, discount.Value, discount.MaxDiscountAmount)
-		if err != nil {
-			return nil, err
-		}
+		discountID = sql.NullInt64{Int64: discount.DiscountID, Valid: true}
+		discountAmount = discount.Amount.Float64
 	}
 
 	// Both operands are already monetary values; subtract integer cents.
@@ -327,8 +318,8 @@ func (s *SessionService) GetSession(ctx context.Context, db database.DB, session
 	return session, err
 }
 
-func (s *SessionService) ListSessions(ctx context.Context, db database.DB, filter SessionFilter) ([]model.Session, error) {
-	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
+func (s *SessionService) ListSessions(ctx context.Context, db database.DB, filter model.SessionFilter) ([]model.Session, error) {
+	if !validPagination(filter.Limit, filter.Offset) {
 		return nil, ErrInvalidPagination
 	}
 	for _, id := range []*int64{filter.UserID, filter.PlaceID, filter.TariffID, filter.ReservationID} {
@@ -339,7 +330,7 @@ func (s *SessionService) ListSessions(ctx context.Context, db database.DB, filte
 	if filter.Status != nil && *filter.Status != "active" && *filter.Status != "completed" && *filter.Status != "cancelled" {
 		return nil, ErrInvalidSessionFilter
 	}
-	result, err := s.sessionRepo.ListSessions(ctx, db, repository.SessionFilter{Limit: filter.Limit, Offset: filter.Offset, UserID: filter.UserID, PlaceID: filter.PlaceID, TariffID: filter.TariffID, ReservationID: filter.ReservationID, Status: filter.Status})
+	result, err := s.sessionRepo.ListSessions(ctx, db, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -421,8 +412,8 @@ func (s *SessionService) completeSession(ctx context.Context, db database.DB, se
 // validateDiscount mirrors the applicability checks of the
 // validate_session_rules trigger so callers get domain errors instead of
 // raw constraint violations.
-func validateDiscount(d *model.Discount, placeZoneID int64, durationMinutes int, startedAt time.Time) error {
-	if !d.IsActive {
+func validateDiscount(d *repository.SessionDiscount, placeZoneID int64, durationMinutes int, startedAt time.Time) error {
+	if !d.IsActive || !d.Amount.Valid {
 		return ErrDiscountNotApplicable
 	}
 	if d.ValidFrom.After(startedAt) {
@@ -437,36 +428,8 @@ func validateDiscount(d *model.Discount, placeZoneID int64, durationMinutes int,
 	if d.MinDurationMinutes.Valid && durationMinutes < int(d.MinDurationMinutes.Int64) {
 		return ErrDiscountNotApplicable
 	}
-	return nil
-}
 
-// calculateDiscount mirrors calculate_discount_amount() from the schema,
-// including the ROUND(x, 2) semantics.
-func calculateDiscount(basePrice float64, discType string, value float64, maxDiscount sql.NullFloat64) (float64, error) {
-	if !validSessionAmount(basePrice) || !validSessionAmount(value) ||
-		(maxDiscount.Valid && !validSessionAmount(maxDiscount.Float64)) {
-		return 0, ErrDiscountNotApplicable
-	}
-	baseCents := int64(math.Round(basePrice * 100))
-	var discountCents int64
-	switch discType {
-	case "percent":
-		if value > 100 {
-			return 0, ErrDiscountNotApplicable
-		}
-		// NUMERIC percentages have two decimal places. Integer arithmetic
-		// matches PostgreSQL ROUND, including half-cent ties (0.29 * 50%).
-		percentHundredths := int64(math.Round(value * 100))
-		discountCents = (baseCents*percentHundredths + 5000) / 10000
-	case "fixed":
-		discountCents = int64(math.Round(value * 100))
-	default:
-		return 0, ErrDiscountNotApplicable
-	}
-	if maxDiscount.Valid {
-		discountCents = min(discountCents, int64(math.Round(maxDiscount.Float64*100)))
-	}
-	return float64(min(baseCents, discountCents)) / 100, nil
+	return nil
 }
 
 func validSessionAmount(value float64) bool {

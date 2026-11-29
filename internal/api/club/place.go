@@ -135,14 +135,14 @@ func (h placeHandlers) delete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func placeFilterFromRequest(r *http.Request) (service.PlaceFilter, error) {
-	var filter service.PlaceFilter
+func placeFilterFromRequest(r *http.Request) (model.PlaceFilter, error) {
+	var filter model.PlaceFilter
+	query := r.URL.Query()
 	var err error
-	filter.Limit, filter.Offset, err = httpx.Pagination(r)
+	filter.Limit, filter.Offset, err = httpx.Pagination(query)
 	if err != nil {
 		return filter, err
 	}
-	query := r.URL.Query()
 	if values, present := query["zone_id"]; present {
 		if len(values) != 1 {
 			return filter, errors.New("provide zone_id once")

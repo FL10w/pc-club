@@ -218,13 +218,14 @@ func (h discountHandlers) delete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func discountFilterFromRequest(r *http.Request) (service.DiscountFilter, error) {
-	common, err := tariffFilterFromRequest(r)
-	filter := service.DiscountFilter{Limit: common.Limit, Offset: common.Offset, ZoneID: common.ZoneID, IsActive: common.IsActive}
+func discountFilterFromRequest(r *http.Request) (model.DiscountFilter, error) {
+	query := r.URL.Query()
+	common, err := tariffFilter(query)
+	filter := model.DiscountFilter{Limit: common.Limit, Offset: common.Offset, ZoneID: common.ZoneID, IsActive: common.IsActive}
 	if err != nil {
 		return filter, err
 	}
-	if values, present := r.URL.Query()["discount_type"]; present {
+	if values, present := query["discount_type"]; present {
 		if len(values) != 1 || (values[0] != "percent" && values[0] != "fixed") {
 			return filter, errors.New("provide discount_type once as percent or fixed")
 		}

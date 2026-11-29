@@ -34,16 +34,15 @@ func (s *OrderService) PayOrder(ctx context.Context, db database.DB, id int64, m
 	}
 	defer tx.Rollback(ctx)
 
-	// Only use the first read to find the immutable owner. Re-read the state
-	// and items after acquiring locks: this snapshot may predate a PATCH/pay.
-	owner, err := s.moneyRepo.GetOrderDetails(ctx, tx, id)
+	// Find the owner without locking the order; the user lock must come first.
+	ownerID, err := s.moneyRepo.GetOrderOwnerID(ctx, tx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrOrderNotFound
 	}
 	if err != nil {
 		return nil, orderPaymentError(err)
 	}
-	user, err := s.userRepo.GetByIDForUpdate(ctx, tx, owner.Order.UserID)
+	user, err := s.userRepo.GetByIDForUpdate(ctx, tx, ownerID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrUserNotFound
 	}
@@ -66,22 +65,17 @@ func (s *OrderService) PayOrder(ctx context.Context, db database.DB, id int64, m
 	}
 
 	// Product deletion checks its referenced order_items, so product locks
-	// must come before item locks. Sort IDs for orders sharing several goods.
+	// must come before item locks.
 	ids := make([]int64, 0, len(details.Items))
 	for _, item := range details.Items {
 		ids = append(ids, item.ProductID)
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	products := make(map[int64]*model.Product, len(ids))
-	for _, productID := range ids {
-		product, err := s.moneyRepo.GetProductByIDForUpdate(ctx, tx, productID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrProductNotFound
-		}
-		if err != nil {
-			return nil, orderPaymentError(err)
-		}
-		products[productID] = product
+	products, err := s.moneyRepo.GetProductsForUpdate(ctx, tx, ids)
+	if err != nil {
+		return nil, orderPaymentError(err)
+	}
+	if len(products) != len(ids) {
+		return nil, ErrProductNotFound
 	}
 	items, err := s.moneyRepo.GetOrderItemsForUpdate(ctx, tx, id)
 	if err != nil {

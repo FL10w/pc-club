@@ -36,11 +36,6 @@ type UpdateZoneInput struct {
 	IsActive       *bool
 }
 
-type ZoneFilter struct {
-	Limit, Offset int
-	IsActive      *bool
-}
-
 type ZoneService struct{ zoneRepo repository.ZoneRepository }
 
 func NewZoneService(zoneRepo repository.ZoneRepository) *ZoneService {
@@ -66,11 +61,11 @@ func (s *ZoneService) CreateZone(ctx context.Context, db database.DB, input Crea
 	return zone, nil
 }
 
-func (s *ZoneService) ListZones(ctx context.Context, db database.DB, filter ZoneFilter) ([]model.Zone, error) {
-	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
+func (s *ZoneService) ListZones(ctx context.Context, db database.DB, filter model.ZoneFilter) ([]model.Zone, error) {
+	if !validPagination(filter.Limit, filter.Offset) {
 		return nil, ErrInvalidPagination
 	}
-	return s.zoneRepo.ListZones(ctx, db, repository.ZoneFilter(filter))
+	return s.zoneRepo.ListZones(ctx, db, filter)
 }
 
 func (s *ZoneService) GetZone(ctx context.Context, db database.DB, id int64) (*model.Zone, error) {

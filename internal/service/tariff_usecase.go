@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"myproject/internal/database"
 	"myproject/internal/model"
@@ -39,12 +38,6 @@ type UpdateTariffInput struct {
 	DurationMinutes *int
 	Price           *string
 	IsActive        *bool
-}
-
-type TariffFilter struct {
-	Limit, Offset int
-	ZoneID        *int64
-	IsActive      *bool
 }
 
 type TariffService struct {
@@ -87,14 +80,14 @@ func (s *TariffService) GetTariff(ctx context.Context, db database.DB, id int64)
 	return tariff, tariffError(err)
 }
 
-func (s *TariffService) ListTariffs(ctx context.Context, db database.DB, filter TariffFilter) ([]model.Tariff, error) {
-	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
+func (s *TariffService) ListTariffs(ctx context.Context, db database.DB, filter model.TariffFilter) ([]model.Tariff, error) {
+	if !validPagination(filter.Limit, filter.Offset) {
 		return nil, ErrInvalidPagination
 	}
 	if filter.ZoneID != nil && *filter.ZoneID <= 0 {
 		return nil, ErrInvalidTariffFilter
 	}
-	return s.tariffRepo.ListTariffs(ctx, db, repository.TariffFilter{Limit: filter.Limit, Offset: filter.Offset, ZoneID: filter.ZoneID, IsActive: filter.IsActive})
+	return s.tariffRepo.ListTariffs(ctx, db, filter)
 }
 
 func (s *TariffService) UpdateTariff(ctx context.Context, db database.DB, id int64, input UpdateTariffInput) (*model.Tariff, error) {
@@ -166,7 +159,7 @@ func (s *TariffService) DeleteTariff(ctx context.Context, db database.DB, id int
 }
 
 func validateTariff(t *model.Tariff) error {
-	if t.ZoneID <= 0 || !validPricingText(t.Name, 80) || t.DurationMinutes < 1 || t.DurationMinutes > 2147483647 || !validPricingMoney(t.Price, false) {
+	if t.ZoneID <= 0 || !validRequiredText(t.Name, 80) || t.DurationMinutes < 1 || t.DurationMinutes > 2147483647 || !validPricingMoney(t.Price, false) {
 		return ErrInvalidTariffData
 	}
 	return nil
@@ -185,10 +178,6 @@ func pricingValue(raw string, allowZero bool) (float64, error) {
 func validPricingMoney(value float64, allowZero bool) bool {
 	_, err := pricingValue(strconv.FormatFloat(value, 'f', -1, 64), allowZero)
 	return err == nil
-}
-
-func validPricingText(value string, maximum int) bool {
-	return value != "" && utf8.ValidString(value) && utf8.RuneCountInString(value) <= maximum && !strings.ContainsRune(value, '\x00')
 }
 
 func tariffError(err error) error {

@@ -106,7 +106,7 @@ func (h userHandlers) list(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	users, err := h.container.Users.ListUsers(r.Context(), h.container.DB, service.UserFilter{
+	users, err := h.container.Users.ListUsers(r.Context(), h.container.DB, model.UserFilter{
 		Limit: limit, Offset: offset, Status: status, Search: search,
 	})
 	if err != nil {
@@ -175,7 +175,7 @@ func (h userHandlers) transactions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	limit, offset, err := httpx.Pagination(r)
+	limit, offset, err := httpx.Pagination(r.URL.Query())
 	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
 		return

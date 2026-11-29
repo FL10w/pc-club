@@ -101,12 +101,12 @@ func (h productHandlers) list(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	active, err := httpx.ActiveFilter(r)
+	active, err := httpx.ActiveFilter(query)
 	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	products, err := h.container.Products.ListProducts(r.Context(), h.container.DB, service.ProductFilter{
+	products, err := h.container.Products.ListProducts(r.Context(), h.container.DB, model.ProductFilter{
 		Limit: limit, Offset: offset, Category: category, IsActive: active,
 	})
 	if err != nil {

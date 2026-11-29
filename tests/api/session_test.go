@@ -15,6 +15,7 @@ import (
 	"myproject/internal/api/club"
 	"myproject/internal/api/pricing"
 	"myproject/internal/api/sales"
+	"myproject/internal/model"
 )
 
 func TestSessionHTTPLifecycleBookingPaymentSnapshotsAndRepeatedCompletion(t *testing.T) {
@@ -114,7 +115,7 @@ func TestSessionHTTPLifecycleBookingPaymentSnapshotsAndRepeatedCompletion(t *tes
 	}
 	stamp := time.Now().UTC().Add(time.Second)
 	query := url.Values{"starts_at": {stamp.Format(time.RFC3339Nano)}, "ends_at": {stamp.Add(30 * time.Minute).Format(time.RFC3339Nano)}}
-	var available club.AvailabilityResponse
+	var available model.AvailabilityResult
 	requestJSON(t, server, "GET", "/api/places/available?"+query.Encode(), "", nil, 200, &available)
 	if len(available.Places) != 1 || available.Places[0].PlaceID != place.PlaceID {
 		t.Fatalf("completed session/booking did not release computer: %+v", available)

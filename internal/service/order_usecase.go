@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -123,7 +123,7 @@ func (s *OrderService) GetOrder(ctx context.Context, db database.DB, id int64) (
 }
 
 func (s *OrderService) ListOrders(ctx context.Context, db database.DB, limit, offset int) ([]model.OrderDetails, error) {
-	if limit < 1 || limit > 100 || offset < 0 {
+	if !validPagination(limit, offset) {
 		return nil, ErrInvalidPagination
 	}
 	return s.listOrders(ctx, db, 0, limit, offset)
@@ -133,7 +133,7 @@ func (s *OrderService) ListUserOrders(ctx context.Context, db database.DB, userI
 	if userID <= 0 {
 		return nil, ErrInvalidUserID
 	}
-	if limit < 1 || limit > 100 || offset < 0 {
+	if !validPagination(limit, offset) {
 		return nil, ErrInvalidPagination
 	}
 	if err := s.checkUser(ctx, db, userID); err != nil {
@@ -263,25 +263,24 @@ func (s *OrderService) prepareOrderItems(ctx context.Context, db database.DB, in
 	for _, item := range previous {
 		oldItems[item.ProductID] = item
 	}
-	// A consistent lock order avoids deadlocks for overlapping product sets.
 	ids := make([]int64, 0, len(input))
 	for _, item := range input {
 		ids = append(ids, item.ProductID)
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	products := make(map[int64]*model.Product, len(ids))
+	products, err := s.moneyRepo.GetProductsForShare(ctx, db, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	// Preserve validation order if the request contains multiple invalid products.
+	slices.Sort(ids)
 	for _, id := range ids {
-		product, err := s.moneyRepo.GetProductByIDForShare(ctx, db, id)
-		if errors.Is(err, pgx.ErrNoRows) {
+		product, ok := products[id]
+		if !ok {
 			return nil, 0, ErrProductNotFound
-		}
-		if err != nil {
-			return nil, 0, err
 		}
 		if !product.IsActive || !validProductPrice(product.Price) {
 			return nil, 0, ErrOrderProductInactive
 		}
-		products[id] = product
 	}
 	items := make([]model.OrderItem, 0, len(input))
 	for _, line := range input {

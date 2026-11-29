@@ -50,12 +50,6 @@ type UpdateProductInput struct {
 	IsActive    *bool    `json:"is_active"`
 }
 
-type ProductFilter struct {
-	Limit, Offset int
-	Category      *string
-	IsActive      *bool
-}
-
 type ProductService struct{ moneyRepo repository.MoneyRepository }
 
 func NewProductService(moneyRepo repository.MoneyRepository) *ProductService {
@@ -85,18 +79,18 @@ func (s *ProductService) CreateProduct(ctx context.Context, db database.DB, inpu
 	return product, nil
 }
 
-func (s *ProductService) ListProducts(ctx context.Context, db database.DB, filter ProductFilter) ([]model.Product, error) {
-	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
+func (s *ProductService) ListProducts(ctx context.Context, db database.DB, filter model.ProductFilter) ([]model.Product, error) {
+	if !validPagination(filter.Limit, filter.Offset) {
 		return nil, ErrInvalidPagination
 	}
 	if filter.Category != nil {
 		category := strings.TrimSpace(*filter.Category)
-		if !validProductText(*filter.Category, 60) || category == "" {
+		if !validRequiredText(*filter.Category, 60) || category == "" {
 			return nil, ErrInvalidProductCategory
 		}
 		filter.Category = &category
 	}
-	return s.moneyRepo.ListProducts(ctx, db, repository.ProductFilter(filter))
+	return s.moneyRepo.ListProducts(ctx, db, filter)
 }
 
 func (s *ProductService) GetProduct(ctx context.Context, db database.DB, id int64) (*model.Product, error) {
@@ -182,8 +176,8 @@ func (s *ProductService) RestockProduct(ctx context.Context, db database.DB, id 
 }
 
 func validateProduct(product *model.Product) error {
-	if !validProductText(product.SKU, 50) || !validProductText(product.Name, 120) ||
-		!validProductText(product.Category, 60) || !validProductPrice(product.Price) {
+	if !validRequiredText(product.SKU, 50) || !validRequiredText(product.Name, 120) ||
+		!validRequiredText(product.Category, 60) || !validProductPrice(product.Price) {
 		return ErrInvalidProductData
 	}
 	if product.Description.Valid && (!utf8.ValidString(product.Description.String) || strings.ContainsRune(product.Description.String, '\x00')) {
@@ -193,10 +187,6 @@ func validateProduct(product *model.Product) error {
 		return ErrInvalidStockQuantity
 	}
 	return nil
-}
-
-func validProductText(value string, maximum int) bool {
-	return value != "" && utf8.ValidString(value) && utf8.RuneCountInString(value) <= maximum && !strings.ContainsRune(value, '\x00')
 }
 
 func validProductPrice(value float64) bool {

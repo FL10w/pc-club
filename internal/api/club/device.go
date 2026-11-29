@@ -184,14 +184,14 @@ func (h deviceHandlers) delete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func deviceFilterFromRequest(r *http.Request) (service.DeviceFilter, error) {
-	var filter service.DeviceFilter
+func deviceFilterFromRequest(r *http.Request) (model.DeviceFilter, error) {
+	var filter model.DeviceFilter
+	query := r.URL.Query()
 	var err error
-	filter.Limit, filter.Offset, err = httpx.Pagination(r)
+	filter.Limit, filter.Offset, err = httpx.Pagination(query)
 	if err != nil {
 		return filter, err
 	}
-	query := r.URL.Query()
 	if values, present := query["place_id"]; present {
 		if len(values) != 1 {
 			return filter, errors.New("provide place_id once")

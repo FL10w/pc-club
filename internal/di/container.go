@@ -51,12 +51,11 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 	availabilityRepo := repository.NewAvailabilityRepository()
 	reservationRepo := repository.NewReservationRepository(sessionRepo)
 	reportRepo := repository.NewReportRepository()
-	db := database.New(pool)
-	if err := auditRepo.VerifyFinancialAudit(ctx, db); err != nil {
+	if err := auditRepo.VerifyFinancialAudit(ctx, pool); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("financial audit is not ready: %w", err)
 	}
-	if err := auditRepo.VerifyRowAudit(ctx, db); err != nil {
+	if err := auditRepo.VerifyRowAudit(ctx, pool); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("row audit is not ready: %w", err)
 	}
@@ -64,7 +63,7 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 	return &Container{
 		Reports:      service.NewReportService(reportRepo),
 		Config:       cfg,
-		DB:           db,
+		DB:           pool,
 		Pool:         pool,
 		Zones:        service.NewZoneService(zoneRepo),
 		Places:       service.NewPlaceService(zoneRepo),

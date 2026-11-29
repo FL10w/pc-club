@@ -13,13 +13,13 @@ import (
 type ZoneRepository interface {
 	CreateZone(ctx context.Context, db database.DB, z *model.Zone) (int64, error)
 	GetZoneByID(ctx context.Context, db database.DB, id int64) (*model.Zone, error)
-	ListZones(ctx context.Context, db database.DB, filter ZoneFilter) ([]model.Zone, error)
+	ListZones(ctx context.Context, db database.DB, filter model.ZoneFilter) ([]model.Zone, error)
 	GetZoneByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.Zone, error)
 	UpdateZone(ctx context.Context, db database.DB, z *model.Zone) error
 	DeleteZone(ctx context.Context, db database.DB, id int64) error
 	CreatePlace(ctx context.Context, db database.DB, p *model.Place) (int64, error)
 	GetPlaceByID(ctx context.Context, db database.DB, id int64) (*model.Place, error)
-	ListPlaces(ctx context.Context, db database.DB, filter PlaceFilter) ([]model.Place, error)
+	ListPlaces(ctx context.Context, db database.DB, filter model.PlaceFilter) ([]model.Place, error)
 	GetPlaceByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.Place, error)
 	GetPlaceUsage(ctx context.Context, db database.DB, id int64) (PlaceUsage, error)
 	UpdatePlace(ctx context.Context, db database.DB, p *model.Place) error
@@ -28,32 +28,15 @@ type ZoneRepository interface {
 	GetDeviceByPlace(ctx context.Context, db database.DB, placeID int64) (*model.Device, error)
 	GetDeviceByID(ctx context.Context, db database.DB, id int64) (*model.Device, error)
 	GetDeviceByIDForUpdate(ctx context.Context, db database.DB, id int64) (*model.Device, error)
-	ListDevices(ctx context.Context, db database.DB, filter DeviceFilter) ([]model.Device, error)
+	ListDevices(ctx context.Context, db database.DB, filter model.DeviceFilter) ([]model.Device, error)
 	UpdateDevice(ctx context.Context, db database.DB, d *model.Device) error
 	DeleteDevice(ctx context.Context, db database.DB, id int64) error
-}
-
-type ZoneFilter struct {
-	Limit, Offset int
-	IsActive      *bool
-}
-
-type PlaceFilter struct {
-	Limit, Offset int
-	ZoneID        *int64
-	Status        *string
 }
 
 type PlaceUsage struct {
 	HasHistory              bool
 	HasActiveSession        bool
 	HasUpcomingReservations bool
-}
-
-type DeviceFilter struct {
-	Limit, Offset int
-	PlaceID       *int64
-	Status        *string
 }
 
 const (
@@ -137,7 +120,7 @@ func scanZone(row pgx.Row) (*model.Zone, error) {
 	return z, nil
 }
 
-func (r *pgZoneRepository) ListZones(ctx context.Context, db database.DB, filter ZoneFilter) ([]model.Zone, error) {
+func (r *pgZoneRepository) ListZones(ctx context.Context, db database.DB, filter model.ZoneFilter) ([]model.Zone, error) {
 	rows, err := db.Query(ctx, zonesList, filter.IsActive, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err
@@ -203,7 +186,7 @@ func scanPlace(row pgx.Row) (*model.Place, error) {
 	return p, nil
 }
 
-func (r *pgZoneRepository) ListPlaces(ctx context.Context, db database.DB, filter PlaceFilter) ([]model.Place, error) {
+func (r *pgZoneRepository) ListPlaces(ctx context.Context, db database.DB, filter model.PlaceFilter) ([]model.Place, error) {
 	rows, err := db.Query(ctx, placesList, filter.ZoneID, filter.Status, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err
@@ -282,7 +265,7 @@ func scanDevice(row pgx.Row) (*model.Device, error) {
 	return d, nil
 }
 
-func (r *pgZoneRepository) ListDevices(ctx context.Context, db database.DB, filter DeviceFilter) ([]model.Device, error) {
+func (r *pgZoneRepository) ListDevices(ctx context.Context, db database.DB, filter model.DeviceFilter) ([]model.Device, error) {
 	rows, err := db.Query(ctx, devicesList, filter.PlaceID, filter.Status, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err

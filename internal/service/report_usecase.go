@@ -12,30 +12,25 @@ import (
 
 var ErrInvalidReportInterval = errors.New("from и to должны задавать интервал до 366 дней с окончанием позже начала")
 
-type ReportFilter struct {
-	From, To      time.Time
-	Limit, Offset int
-}
-
 type ReportService struct{ repo repository.ReportRepository }
 
 func NewReportService(repo repository.ReportRepository) *ReportService {
 	return &ReportService{repo: repo}
 }
 
-func validatedReportFilter(f ReportFilter) (repository.ReportFilter, error) {
+func validatedReportFilter(f model.ReportFilter) (model.ReportFilter, error) {
 	f.From = f.From.UTC().Truncate(time.Microsecond)
 	f.To = f.To.UTC().Truncate(time.Microsecond)
 	if !validAvailabilityTime(f.From) || !validAvailabilityTime(f.To) || !f.To.After(f.From) || f.To.Sub(f.From) > 366*24*time.Hour {
-		return repository.ReportFilter{}, ErrInvalidReportInterval
+		return model.ReportFilter{}, ErrInvalidReportInterval
 	}
-	if f.Limit < 1 || f.Limit > 100 || f.Offset < 0 {
-		return repository.ReportFilter{}, ErrInvalidPagination
+	if !validPagination(f.Limit, f.Offset) {
+		return model.ReportFilter{}, ErrInvalidPagination
 	}
-	return repository.ReportFilter{From: f.From, To: f.To, Limit: f.Limit, Offset: f.Offset}, nil
+	return f, nil
 }
 
-func (s *ReportService) ZoneUtilization(ctx context.Context, db database.DB, f ReportFilter) ([]model.ZoneUtilizationRow, error) {
+func (s *ReportService) ZoneUtilization(ctx context.Context, db database.DB, f model.ReportFilter) ([]model.ZoneUtilizationRow, error) {
 	filter, err := validatedReportFilter(f)
 	if err != nil {
 		return nil, err
@@ -46,7 +41,7 @@ func (s *ReportService) ZoneUtilization(ctx context.Context, db database.DB, f R
 	}
 	return rows, err
 }
-func (s *ReportService) ReservationTrends(ctx context.Context, db database.DB, f ReportFilter) ([]model.ReservationTrendRow, error) {
+func (s *ReportService) ReservationTrends(ctx context.Context, db database.DB, f model.ReportFilter) ([]model.ReservationTrendRow, error) {
 	filter, err := validatedReportFilter(f)
 	if err != nil {
 		return nil, err
@@ -57,7 +52,7 @@ func (s *ReportService) ReservationTrends(ctx context.Context, db database.DB, f
 	}
 	return rows, err
 }
-func (s *ReportService) TariffUsage(ctx context.Context, db database.DB, f ReportFilter) ([]model.TariffUsageRow, error) {
+func (s *ReportService) TariffUsage(ctx context.Context, db database.DB, f model.ReportFilter) ([]model.TariffUsageRow, error) {
 	filter, err := validatedReportFilter(f)
 	if err != nil {
 		return nil, err
