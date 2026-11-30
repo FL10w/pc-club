@@ -49,10 +49,9 @@ FROM food_orders o JOIN products p ON p.product_id=1+o.order_id%3;
 UPDATE food_orders SET status='paid',paid_at=created_at+interval '1 minute'
 WHERE status='new' AND order_id%5<>0;
 INSERT INTO payments(user_id,order_id,amount,method,paid_at)
-SELECT user_id,order_id,calculate_order_total(order_id),'card',paid_at
-FROM food_orders WHERE status='paid';
+SELECT o.user_id,o.order_id,v.total,'card',o.paid_at
+FROM food_orders o JOIN v_order_totals v USING(order_id) WHERE o.status='paid';
 
 SELECT book_place(1,2,now()+interval '1 day',now()+interval '1 day 2 hours','Пробная бронь');
-SELECT change_booking(reservation_id,'confirmed') FROM reservations WHERE note='Пробная бронь';
 SELECT refresh_daily_revenue();
 COMMIT;

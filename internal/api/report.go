@@ -9,9 +9,8 @@ import (
 
 func (s server) reportRoutes(mux *http.ServeMux) {
 	reports := map[string]string{
-		"zone-utilization":   "report_zone_utilization($1,$2) t ORDER BY rank,zone_id",
-		"reservation-trends": "report_reservation_trends($1,$2) t ORDER BY day,zone_id",
-		"tariff-usage":       "report_tariff_usage($1,$2) t ORDER BY rank,tariff_id",
+		"zone-utilization": "report_zone_utilization($1,$2) t ORDER BY rank,zone_id",
+		"tariff-usage":     "report_tariff_usage($1,$2) t ORDER BY rank,tariff_id",
 	}
 	for route, source := range reports {
 		mux.HandleFunc("GET /api/reports/"+route, func(w http.ResponseWriter, r *http.Request) {

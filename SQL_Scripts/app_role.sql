@@ -27,10 +27,9 @@ GRANT USAGE ON SEQUENCE users_user_id_seq,zones_zone_id_seq,devices_device_id_se
     tariffs_tariff_id_seq,products_product_id_seq TO pcclub_app;
 GRANT EXECUTE ON FUNCTION
     write_place(bigint,jsonb),book_place(bigint,bigint,timestamptz,timestamptz,text),
-    change_booking(bigint,text),start_session(bigint,bigint,bigint,bigint,text),finish_session(bigint),
+    cancel_booking(bigint),start_session(bigint,bigint,bigint,bigint,text),finish_session(bigint),
     create_order(bigint,bigint,text,jsonb),pay_order(bigint,text),cancel_order(bigint),restock_product(bigint,integer),
     find_available_places(timestamptz,timestamptz),calculate_session_price(bigint,bigint,timestamptz),
-    report_zone_utilization(timestamptz,timestamptz),report_reservation_trends(timestamptz,timestamptz),
-    report_tariff_usage(timestamptz,timestamptz)
+    report_zone_utilization(timestamptz,timestamptz),report_tariff_usage(timestamptz,timestamptz)
 TO pcclub_app;
 COMMIT;

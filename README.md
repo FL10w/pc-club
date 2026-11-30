@@ -14,6 +14,15 @@ docker compose up --build --wait
 
 Compose использует проект `pcclub-coursework-simple` со своим томом. Для параллельного запуска двух версий укажите разные порты. Аддитивная [миграция цены](SQL_Scripts/migration_pricing.sql) применяется к базовой схеме этой ветки и сохраняет старые суммы. Инструкция и проверка миграции есть в [плане защиты](docs/defense-guide.md).
 
+Если том уже содержит предыдущую версию `coursework-simple`, обновите схему перед запуском нового API. Старые ожидающие брони сохранят свои интервалы и перейдут в статус `confirmed`.
+
+```sh
+docker compose stop app
+docker compose up -d --wait db
+docker compose exec db psql -X -U pcclub_owner -d pcclub -v upgrade_booking=1 -f /opt/pcclub/SQL_Scripts/install.sql
+docker compose up --build --wait
+```
+
 ## Проверки и импорт
 
 ```sh

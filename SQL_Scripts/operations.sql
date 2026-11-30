@@ -1,7 +1,13 @@
+-- Use the same sum for order details, payment and historical seed data.
+CREATE OR REPLACE VIEW v_order_totals AS
+SELECT o.order_id, o.user_id, o.status, coalesce(sum(i.quantity*i.unit_price),0) AS total,
+       count(i.order_item_id) AS item_count
+FROM food_orders o LEFT JOIN order_items i USING(order_id)
+GROUP BY o.order_id;
 
 -- Operations changing occupancy take the zone row first. The next SQL statement
 -- in a VOLATILE function sees commits made while it was waiting (READ COMMITTED).
-CREATE FUNCTION lock_place_zone(p_place bigint) RETURNS bigint
+CREATE OR REPLACE FUNCTION lock_place_zone(p_place bigint) RETURNS bigint
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE v_zone bigint;
 BEGIN
@@ -14,7 +20,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION write_place(p_id bigint, p_changes jsonb) RETURNS places
+CREATE OR REPLACE FUNCTION write_place(p_id bigint, p_changes jsonb) RETURNS places
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE p places;
 BEGIN
@@ -41,14 +47,14 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION find_available_places(p_start timestamptz, p_end timestamptz)
+CREATE OR REPLACE FUNCTION find_available_places(p_start timestamptz, p_end timestamptz)
 RETURNS SETOF places LANGUAGE sql STABLE
 SET search_path = pg_catalog, public, pg_temp AS $$
     SELECT p.* FROM places p JOIN zones z USING(zone_id)
     WHERE p.status = 'active' AND z.is_active
     AND NOT EXISTS (
         SELECT FROM reservations r WHERE r.place_id = p.place_id
-        AND r.status IN ('pending','confirmed')
+        AND r.status = 'confirmed'
         AND tstzrange(r.starts_at,r.ends_at,'[)') && tstzrange(p_start,p_end,'[)')
     )
     AND NOT EXISTS (
@@ -57,7 +63,7 @@ SET search_path = pg_catalog, public, pg_temp AS $$
     );
 $$;
 
-CREATE FUNCTION book_place(p_user bigint, p_place bigint, p_start timestamptz, p_end timestamptz, p_note text)
+CREATE OR REPLACE FUNCTION book_place(p_user bigint, p_place bigint, p_start timestamptz, p_end timestamptz, p_note text)
 RETURNS reservations LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE r reservations;
@@ -85,26 +91,24 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION change_booking(p_id bigint, p_status text)
+CREATE OR REPLACE FUNCTION cancel_booking(p_id bigint)
 RETURNS reservations LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE r reservations;
 BEGIN
     SELECT * INTO STRICT r FROM reservations WHERE reservation_id=p_id;
     PERFORM lock_place_zone(r.place_id);
-    UPDATE reservations SET status=p_status WHERE reservation_id=p_id
-    AND ((status='pending' AND p_status='confirmed' AND ends_at > clock_timestamp())
-      OR (status IN ('pending','confirmed') AND p_status='cancelled'))
+    UPDATE reservations SET status='cancelled' WHERE reservation_id=p_id AND status='confirmed'
     RETURNING * INTO r;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'booking cannot change status' USING ERRCODE='23P01';
+        RAISE EXCEPTION 'only confirmed bookings can be cancelled' USING ERRCODE='23P01';
     END IF;
     RETURN r;
 END;
 $$;
 
 -- Normative pricing and compatibility checks run before inserting a live session.
-CREATE FUNCTION prepare_session() RETURNS trigger LANGUAGE plpgsql
+CREATE OR REPLACE FUNCTION prepare_session() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE q record; r reservations;
 BEGIN
@@ -130,7 +134,7 @@ BEGIN
     END IF;
     IF EXISTS (
         SELECT FROM reservations b WHERE b.place_id=NEW.place_id
-        AND b.status IN ('pending','confirmed')
+        AND b.status = 'confirmed'
         AND b.reservation_id IS DISTINCT FROM NEW.reservation_id
         AND tstzrange(b.starts_at,b.ends_at,'[)') && tstzrange(NEW.started_at,NEW.planned_end_at,'[)')
     ) THEN
@@ -139,10 +143,10 @@ BEGIN
     RETURN NEW;
 END;
 $$;
-CREATE TRIGGER price_live_session BEFORE INSERT ON sessions
+CREATE OR REPLACE TRIGGER price_live_session BEFORE INSERT ON sessions
 FOR EACH ROW WHEN (NEW.status='active') EXECUTE FUNCTION prepare_session();
 
-CREATE FUNCTION start_session(p_user bigint, p_place bigint, p_tariff bigint, p_booking bigint, p_method text)
+CREATE OR REPLACE FUNCTION start_session(p_user bigint, p_place bigint, p_tariff bigint, p_booking bigint, p_method text)
 RETURNS sessions LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE s sessions;
@@ -163,7 +167,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION finish_session(p_id bigint) RETURNS sessions LANGUAGE plpgsql SECURITY DEFINER
+CREATE OR REPLACE FUNCTION finish_session(p_id bigint) RETURNS sessions LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE s sessions;
 BEGIN
@@ -178,12 +182,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION calculate_order_total(p_order bigint) RETURNS numeric LANGUAGE sql STABLE
-SET search_path = pg_catalog, public, pg_temp AS $$
-    SELECT sum(quantity * unit_price) FROM order_items WHERE order_id=p_order;
-$$;
-
-CREATE FUNCTION create_order(p_user bigint, p_session bigint, p_note text, p_items jsonb)
+CREATE OR REPLACE FUNCTION create_order(p_user bigint, p_session bigint, p_note text, p_items jsonb)
 RETURNS food_orders LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE o food_orders; v_items integer;
@@ -214,7 +213,7 @@ $$;
 
 -- Lock products in ascending ID order. UPDATE rechecks stock after a competing
 -- sale releases a row. Any exception rolls back even previously debited items.
-CREATE FUNCTION debit_order_stock() RETURNS trigger LANGUAGE plpgsql
+CREATE OR REPLACE FUNCTION debit_order_stock() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE item order_items;
 BEGIN
@@ -228,10 +227,10 @@ BEGIN
     RETURN NEW;
 END;
 $$;
-CREATE TRIGGER debit_stock_on_payment BEFORE UPDATE OF status ON food_orders
+CREATE OR REPLACE TRIGGER debit_stock_on_payment BEFORE UPDATE OF status ON food_orders
 FOR EACH ROW WHEN (OLD.status='new' AND NEW.status='paid') EXECUTE FUNCTION debit_order_stock();
 
-CREATE FUNCTION restock_product(p_id bigint, p_quantity integer) RETURNS products
+CREATE OR REPLACE FUNCTION restock_product(p_id bigint, p_quantity integer) RETURNS products
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE p products;
 BEGIN
@@ -244,13 +243,13 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION pay_order(p_id bigint, p_method text) RETURNS food_orders
+CREATE OR REPLACE FUNCTION pay_order(p_id bigint, p_method text) RETURNS food_orders
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE o food_orders; v_total numeric;
 BEGIN
     SELECT * INTO STRICT o FROM food_orders WHERE order_id=p_id FOR UPDATE;
-    v_total := calculate_order_total(p_id);
-    IF o.status <> 'new' OR v_total IS NULL THEN
+    SELECT total INTO v_total FROM v_order_totals WHERE order_id=p_id AND item_count>0;
+    IF o.status <> 'new' OR NOT FOUND THEN
         RAISE EXCEPTION 'order is not payable' USING ERRCODE='23P01';
     END IF;
     UPDATE food_orders SET status='paid', paid_at=clock_timestamp()
@@ -261,7 +260,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION cancel_order(p_id bigint) RETURNS food_orders
+CREATE OR REPLACE FUNCTION cancel_order(p_id bigint) RETURNS food_orders
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE o food_orders;
 BEGIN
@@ -275,7 +274,7 @@ END;
 $$;
 
 -- Both source tables have no secret columns. Audit stays in the same transaction.
-CREATE FUNCTION record_change() RETURNS trigger LANGUAGE plpgsql
+CREATE OR REPLACE FUNCTION record_change() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE before_row jsonb := to_jsonb(OLD); after_row jsonb := to_jsonb(NEW);
 BEGIN
@@ -285,7 +284,7 @@ BEGIN
     RETURN NULL;
 END;
 $$;
-CREATE TRIGGER audit_booking AFTER INSERT OR UPDATE OR DELETE ON reservations
+CREATE OR REPLACE TRIGGER audit_booking AFTER INSERT OR UPDATE OR DELETE ON reservations
 FOR EACH ROW EXECUTE FUNCTION record_change('reservation_id');
-CREATE TRIGGER audit_payment AFTER INSERT OR UPDATE OR DELETE ON payments
+CREATE OR REPLACE TRIGGER audit_payment AFTER INSERT OR UPDATE OR DELETE ON payments
 FOR EACH ROW EXECUTE FUNCTION record_change('payment_id');

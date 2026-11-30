@@ -32,13 +32,10 @@ WHERE s.status='active' ORDER BY s.planned_end_at,p.place_id;
 -- 6. Ranked zone utilization with occupied and capacity minutes.
 SELECT * FROM report_zone_utilization(now()-interval '7 days',now()) ORDER BY rank,zone_id;
 
--- 7. Daily booking cohorts, day-to-day changes and 7-day average.
-SELECT * FROM report_reservation_trends(now()-interval '7 days',now()) ORDER BY day,zone_id;
-
--- 8. Tariff popularity with customer counts, ranks and share.
+-- 7. Tariff popularity with customer counts, ranks and share.
 SELECT * FROM report_tariff_usage(now()-interval '30 days',now()) ORDER BY rank,tariff_id;
 
--- 9. Daily revenue trend summarized from the materialized view.
+-- 8. Daily revenue trend summarized from the materialized view.
 WITH daily AS (SELECT day,sum(revenue) AS revenue FROM mv_daily_revenue GROUP BY day)
 SELECT day,revenue,revenue-lag(revenue) OVER (ORDER BY day) AS change,
        round(avg(revenue) OVER (ORDER BY day ROWS BETWEEN 6 PRECEDING AND CURRENT ROW),2) AS avg_last_7_days_with_sales

@@ -1,9 +1,3 @@
-
-CREATE VIEW v_order_totals AS
-SELECT o.order_id, o.user_id, o.status, coalesce(sum(i.quantity*i.unit_price),0) AS total
-FROM food_orders o LEFT JOIN order_items i USING(order_id)
-GROUP BY o.order_id;
-
 CREATE VIEW v_payment_revenue AS
 SELECT payment_id, (paid_at AT TIME ZONE 'Europe/Moscow')::date AS day,
        CASE WHEN session_id IS NULL THEN 'order' ELSE 'session' END AS source, amount
@@ -59,50 +53,6 @@ SELECT DENSE_RANK() OVER (ORDER BY COALESCE(occupied_seconds/NULLIF(capacity_sec
        ROUND(occupied_seconds/60,2)::float8,ROUND(capacity_seconds/60,2)::float8,
        ROUND(100*occupied_seconds/NULLIF(capacity_seconds,0),2)::float8
 FROM zone_totals;
-END;
-
--- Moscow creation-day cohorts track current reservation outcomes. Zero days
--- participate in LAG and the seven-day moving average.
-CREATE OR REPLACE FUNCTION public.report_reservation_trends(p_from timestamptz, p_to timestamptz)
-RETURNS TABLE (
-    day date, zone_id bigint, zone_name varchar, total bigint, pending bigint,
-    confirmed bigint, completed bigint, cancelled bigint,
-    previous_day_total bigint, day_change bigint, rolling_7_day_average float8,
-    average_lead_minutes float8
-)
-LANGUAGE sql STABLE
-BEGIN ATOMIC
-WITH days AS (
-    SELECT d::date AS day FROM generate_series(
-        ((p_from AT TIME ZONE 'Europe/Moscow')::date)::timestamp,
-        (((p_to-interval '1 microsecond') AT TIME ZONE 'Europe/Moscow')::date)::timestamp,
-        interval '1 day') d
-), cohorts AS (
-    SELECT (r.created_at AT TIME ZONE 'Europe/Moscow')::date AS day,p.zone_id,
-           COUNT(*)::bigint AS total,
-           COUNT(*) FILTER (WHERE r.status='pending')::bigint AS pending,
-           COUNT(*) FILTER (WHERE r.status='confirmed')::bigint AS confirmed,
-           COUNT(*) FILTER (WHERE r.status='completed')::bigint AS completed,
-           COUNT(*) FILTER (WHERE r.status='cancelled')::bigint AS cancelled,
-           AVG(EXTRACT(EPOCH FROM (r.starts_at-r.created_at))/60) AS average_lead_minutes
-    FROM public.reservations r JOIN public.places p ON p.place_id=r.place_id
-    WHERE r.created_at >= p_from AND r.created_at < p_to
-    GROUP BY 1,p.zone_id
-), complete_days AS (
-    SELECT d.day,z.zone_id,z.name AS zone_name,
-           COALESCE(c.total,0) AS total,COALESCE(c.pending,0) AS pending,
-           COALESCE(c.confirmed,0) AS confirmed,COALESCE(c.completed,0) AS completed,
-           COALESCE(c.cancelled,0) AS cancelled,c.average_lead_minutes
-    FROM days d CROSS JOIN public.zones z LEFT JOIN cohorts c ON c.day=d.day AND c.zone_id=z.zone_id
-), trends AS (
-    SELECT *,LAG(total) OVER (PARTITION BY zone_id ORDER BY day) AS previous_day_total,
-           AVG(total) OVER (PARTITION BY zone_id ORDER BY day ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) AS rolling_average
-    FROM complete_days
-)
-SELECT day,zone_id,zone_name,total,pending,confirmed,completed,cancelled,
-       previous_day_total,(total-previous_day_total)::bigint,
-       ROUND(rolling_average,2)::float8,ROUND(average_lead_minutes,2)::float8
-FROM trends;
 END;
 
 -- Session starts by tariff; saved duration, distinct players, rank and share.

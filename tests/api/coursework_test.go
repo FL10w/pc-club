@@ -110,10 +110,17 @@ func TestCourseworkAgainstPostgreSQL(t *testing.T) {
 	}
 	booking := fmt.Sprintf(`{"user_id":%d,"place_id":%d,"starts_at":%q,"ends_at":%q}`, user, places[4], start.Format(time.RFC3339), end.Format(time.RFC3339))
 	bookingID := create("/api/reservations", "reservation_id", booking)
-	call("POST", fmt.Sprintf("/api/reservations/%d/confirm", bookingID), "", 200)
+	bookingPath := fmt.Sprintf("/api/reservations/%d", bookingID)
+	if body := call("GET", bookingPath, "", 200); !strings.Contains(body, `"status":"confirmed"`) {
+		t.Fatalf("new booking is not confirmed: %s", body)
+	}
 	call("POST", "/api/reservations", booking, 409)
 	if err := json.Unmarshal([]byte(call("GET", availability, "", 200)), &available); err != nil || len(available) != 4 {
 		t.Fatalf("availability after booking: %d, %v", len(available), err)
+	}
+	call("POST", bookingPath+"/cancel", "", 200)
+	if err := json.Unmarshal([]byte(call("GET", availability, "", 200)), &available); err != nil || len(available) != 5 {
+		t.Fatalf("availability after cancellation: %d, %v", len(available), err)
 	}
 
 	var sessionID int64
@@ -180,7 +187,15 @@ func TestCourseworkAgainstPostgreSQL(t *testing.T) {
 	orderBody := fmt.Sprintf(`{"user_id":%d,"session_id":%d,"items":[{"product_id":%d,"quantity":2}]}`, user, sessionID, stock)
 	first := create(orders, "order_id", orderBody)
 	second := create(orders, "order_id", orderBody)
+	var order struct{ Total float64 }
+	if err := json.Unmarshal([]byte(call("GET", fmt.Sprintf("%s/%d", orders, first), "", 200)), &order); err != nil || order.Total != 51 {
+		t.Fatalf("wrong displayed order total: %v, error %v", order.Total, err)
+	}
 	call("POST", fmt.Sprintf("%s/%d/pay", orders, first), `{"method":"card"}`, 200)
+	var paid float64
+	if err := db.QueryRow(ctx, "SELECT amount::float8 FROM payments WHERE order_id=$1", first).Scan(&paid); err != nil || paid != order.Total {
+		t.Fatalf("charged %v, displayed %v, error %v", paid, order.Total, err)
+	}
 	call("POST", fmt.Sprintf("%s/%d/pay", orders, second), `{"method":"cash"}`, 409)
 	call("POST", fmt.Sprintf("%s/%d/pay", orders, first), `{"method":"cash"}`, 409)
 	body = call("GET", fmt.Sprintf("/api/products/%d", stock), "", 200)
@@ -192,7 +207,10 @@ func TestCourseworkAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("wrong stock after refill: %s", body)
 	}
 	call("POST", fmt.Sprintf("/api/sessions/%d/complete", sessionID), "", 200)
-	call("GET", "/api/reports/tariff-usage?from=2020-01-01T00:00:00Z&to=2020-01-02T00:00:00Z", "", 200)
+	const period = "?from=2020-01-01T00:00:00Z&to=2020-01-02T00:00:00Z"
+	call("GET", "/api/reports/tariff-usage"+period, "", 200)
+	call("GET", "/api/reports/zone-utilization"+period, "", 200)
+	call("GET", "/api/reports/daily-revenue", "", 200)
 	for _, query := range []string{"SELECT * FROM audit_log", "UPDATE payments SET amount=0",
 		"UPDATE products SET stock_quantity=0", "CREATE TABLE forbidden(id int)"} {
 		_, err = db.Exec(ctx, query)

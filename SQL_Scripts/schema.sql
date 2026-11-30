@@ -53,13 +53,13 @@ CREATE TABLE reservations (
     place_id bigint NOT NULL REFERENCES places ON DELETE RESTRICT,
     starts_at timestamptz NOT NULL,
     ends_at timestamptz NOT NULL,
-    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','completed','cancelled')),
+    status text NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed','completed','cancelled')),
     note text NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     CHECK (ends_at > starts_at AND ends_at - starts_at <= interval '1 day'),
     CONSTRAINT no_overlapping_bookings EXCLUDE USING gist (
         place_id WITH =, tstzrange(starts_at, ends_at, '[)') WITH &&
-    ) WHERE (status IN ('pending','confirmed'))
+    ) WHERE (status = 'confirmed')
 );
 
 CREATE TABLE sessions (

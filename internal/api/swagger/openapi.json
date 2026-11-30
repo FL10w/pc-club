@@ -1783,7 +1783,6 @@
             "schema": {
               "type": "string",
               "enum": [
-                "pending",
                 "confirmed",
                 "completed",
                 "cancelled"
@@ -1793,7 +1792,7 @@
         ]
       },
       "post": {
-        "summary": "Забронировать место",
+        "summary": "Создать подтверждённую бронь",
         "tags": [
           "reservations"
         ],
@@ -2842,50 +2841,6 @@
         "description": "Окончательная цена рассчитывается при запуске сессии."
       }
     },
-    "/api/reservations/{id}/confirm": {
-      "post": {
-        "summary": "Подтвердить бронь",
-        "tags": [
-          "reservations"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/reservations"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error404"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error409"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          }
-        },
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 1
-            }
-          }
-        ]
-      }
-    },
     "/api/reservations/{id}/cancel": {
       "post": {
         "summary": "Отменить бронь",
@@ -3056,83 +3011,6 @@
                   "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/zone-utilization"
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error404"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error409"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          }
-        },
-        "parameters": [
-          {
-            "name": "from",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "date-time"
-            }
-          },
-          {
-            "name": "to",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "date-time"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 1,
-              "maximum": 100,
-              "default": 50
-            }
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "minimum": 0,
-              "default": 0
-            }
-          }
-        ]
-      }
-    },
-    "/api/reports/reservation-trends": {
-      "get": {
-        "summary": "Динамика бронирований",
-        "tags": [
-          "reports"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/reservation-trends"
                   }
                 }
               }
@@ -4021,7 +3899,6 @@
           "status": {
             "type": "string",
             "enum": [
-              "pending",
               "confirmed",
               "completed",
               "cancelled"
@@ -4433,68 +4310,6 @@
           "occupied_minutes",
           "capacity_minutes",
           "utilization_percent"
-        ],
-        "additionalProperties": false
-      },
-      "reservation-trends": {
-        "type": "object",
-        "properties": {
-          "day": {
-            "type": "string",
-            "format": "date"
-          },
-          "zone_id": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1
-          },
-          "zone_name": {
-            "type": "string"
-          },
-          "total": {
-            "type": "integer"
-          },
-          "pending": {
-            "type": "integer"
-          },
-          "confirmed": {
-            "type": "integer"
-          },
-          "completed": {
-            "type": "integer"
-          },
-          "cancelled": {
-            "type": "integer"
-          },
-          "previous_day_total": {
-            "type": "integer",
-            "nullable": true
-          },
-          "day_change": {
-            "type": "integer",
-            "nullable": true
-          },
-          "rolling_7_day_average": {
-            "type": "number"
-          },
-          "average_lead_minutes": {
-            "type": "number",
-            "nullable": true
-          }
-        },
-        "required": [
-          "day",
-          "zone_id",
-          "zone_name",
-          "total",
-          "pending",
-          "confirmed",
-          "completed",
-          "cancelled",
-          "previous_day_total",
-          "day_change",
-          "rolling_7_day_average",
-          "average_lead_minutes"
         ],
         "additionalProperties": false
       },
