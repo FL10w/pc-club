@@ -2,42 +2,33 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"flag"
-	"fmt"
+	"log"
 	"os"
 	"time"
 
-	"myproject/internal/config"
-	"myproject/internal/di"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"myproject/internal/importer"
 )
 
 func main() {
-	fileName := flag.String("file", "", "UTF-8 CSV with sku,name,category,price,stock_quantity; at most 1000 rows")
-	flag.Parse()
-	if *fileName == "" {
-		fmt.Fprintln(os.Stderr, "usage: go run ./cmd/import-products -file data/products.csv")
-		os.Exit(2)
+	if len(os.Args) != 2 {
+		log.Fatal("usage: import-products PRODUCTS.csv")
 	}
-	file, err := os.Open(*fileName)
+	source, err := os.Open(os.Args[1])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		log.Fatal(err)
 	}
-	defer file.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer source.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	container, err := di.NewContainer(ctx, config.MustLoad())
+	db, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "database initialization failed:", err)
-		os.Exit(1)
+		log.Fatal(err)
 	}
-	defer container.Pool.Close()
-	ids, err := importer.Products(ctx, container.DB, container.Products, file)
+	defer db.Close()
+	ids, err := importer.Products(ctx, db, source)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "import failed; no product from this file was committed:", err)
-		os.Exit(1)
+		log.Fatal(err)
 	}
-	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"imported": len(ids), "product_ids": ids})
+	log.Printf("imported %d products", len(ids))
 }

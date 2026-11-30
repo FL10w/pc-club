@@ -12,7 +12,7 @@ psql -X --set ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB
 case "${COURSE_SEED:-true}" in
     true)
         psql -X --set ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
-            --file /opt/pcclub/SQL_Scripts/coursework_data.sql
+            --file /opt/pcclub/SQL_Scripts/seed.sql
         ;;
     false) ;;
     *) printf '%s\n' 'COURSE_SEED must be true or false' >&2; exit 1 ;;

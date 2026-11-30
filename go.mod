@@ -2,10 +2,7 @@ module myproject
 
 go 1.26.8
 
-require (
-	github.com/jackc/pgx/v5 v5.12.0
-	golang.org/x/crypto v0.58.0
-)
+require github.com/jackc/pgx/v5 v5.12.0
 
 require (
 	github.com/jackc/pgpassfile v1.0.0 // indirect

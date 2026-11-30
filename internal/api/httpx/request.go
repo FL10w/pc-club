@@ -18,16 +18,12 @@ func ID(w http.ResponseWriter, r *http.Request, resource string) (int64, bool) {
 	return id, true
 }
 
-func DecodeObject(w http.ResponseWriter, r *http.Request, target any, resource, typeError string, check func(string, json.RawMessage) error) error {
-	label := resource
-	if label != "" {
-		label += " "
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	decoder := json.NewDecoder(r.Body)
+// DecodeObject limits body size and accepts exactly one object.
+func DecodeObject(w http.ResponseWriter, r *http.Request, target any) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	var raw json.RawMessage
 	if err := decoder.Decode(&raw); err != nil {
-		return errors.New("invalid or oversized " + label + "JSON body")
+		return errors.New("invalid or oversized JSON body")
 	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
@@ -37,28 +33,10 @@ func DecodeObject(w http.ResponseWriter, r *http.Request, target any, resource, 
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return errors.New("provide exactly one JSON object")
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return errors.New("invalid " + label + "JSON object")
-	}
-	for name, value := range fields {
-		if err := check(name, value); err != nil {
-			return err
-		}
-	}
 	decoder = json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
-		return errors.New(typeError)
+		return errors.New("unknown field or invalid field type")
 	}
 	return nil
-}
-
-func Decode(w http.ResponseWriter, r *http.Request, target any) error {
-	return DecodeObject(w, r, target, "", "unknown user field or invalid field type", func(_ string, value json.RawMessage) error {
-		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-			return errors.New("user fields cannot be null")
-		}
-		return nil
-	})
 }

@@ -1,3 +1,5 @@
+name: pcclub-coursework-simple
+
 services:
   db:
     image: postgres:18-alpine
@@ -15,7 +17,7 @@ services:
       test:
         - CMD-SHELL
         - >-
-          pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
+          pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
           && psql -X -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -Atqc
           "SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='pcclub_app')"
           | grep -qx t
@@ -36,7 +38,6 @@ services:
       PGPASSWORD: ${APP_DB_PASSWORD:?Set APP_DB_PASSWORD in .env}
       PGSSLMODE: disable
       SERVER_ADDR: ":8080"
-      BCRYPT_COST: ${BCRYPT_COST:-10}
     ports:
       - "127.0.0.1:${APP_PORT:-8080}:8080"
     volumes:

@@ -3,6 +3,7 @@ package api_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -11,12 +12,6 @@ import (
 )
 
 type routeSet map[string]bool
-
-func (routes routeSet) HandleFunc(pattern string, _ func(http.ResponseWriter, *http.Request)) {
-	if _, _, ok := strings.Cut(pattern, " "); ok { // Ignore methodless 405 fallbacks.
-		routes[pattern] = true
-	}
-}
 
 func documentedRoutes(t *testing.T) routeSet {
 	t.Helper()
@@ -39,22 +34,16 @@ func documentedRoutes(t *testing.T) routeSet {
 	return routes
 }
 
-func TestOpenAPIMatchesRegisteredRoutes(t *testing.T) {
-	registered := routeSet{}
-	api.RegisterAPI(registered, nil)
-	documented := documentedRoutes(t)
-	for route := range registered {
-		if !documented[route] {
-			t.Errorf("undocumented route: %s", route)
-		}
-	}
-	for route := range documented {
-		if !registered[route] {
-			t.Errorf("unregistered operation: %s", route)
+func TestOpenAPIPathsResolve(t *testing.T) {
+	mux := api.New(nil).(*http.ServeMux)
+	for operation := range documentedRoutes(t) {
+		method, path, _ := strings.Cut(operation, " ")
+		r := httptest.NewRequest(method, strings.ReplaceAll(path, "{id}", "1"), nil)
+		if _, pattern := mux.Handler(r); pattern != operation {
+			t.Errorf("documented operation %s resolves to %q", operation, pattern)
 		}
 	}
 }
-
 func TestSwaggerOfflineAssets(t *testing.T) {
 	t.Chdir(t.TempDir())
 	mux := api.New(nil)

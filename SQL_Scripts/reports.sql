@@ -1,127 +1,137 @@
--- B09: run after applying the schema (or b09_update_revenue_view.sql).
--- Refresh the cached daily/monthly source explicitly before reporting:
--- REFRESH MATERIALIZED VIEW public.mv_daily_revenue;
--- Club calendar dates use Europe/Moscow, independent of the client TimeZone.
--- Refunded sales are restated in their original paid_at period, not on a
--- presumed refund date. Top-ups and wallet ledger entries are never revenue.
 
--- B09_REPORT_1: total club revenue by day, from the materialized snapshot.
-SELECT
-    revenue_date,
-    SUM(gross_payment_count)::BIGINT AS gross_payment_count,
-    SUM(payment_count)::BIGINT AS payment_count,
-    SUM(refunded_payment_count)::BIGINT AS refunded_payment_count,
-    SUM(gross_revenue_amount) AS gross_revenue_amount,
-    SUM(refunded_revenue_amount) AS refunded_revenue_amount,
-    SUM(revenue_amount) AS revenue_amount,
-    ROUND(SUM(revenue_amount) / NULLIF(SUM(payment_count), 0), 2) AS average_payment_amount
-FROM public.mv_daily_revenue
-GROUP BY revenue_date
-ORDER BY revenue_date;
+CREATE VIEW v_order_totals AS
+SELECT o.order_id, o.user_id, o.status, coalesce(sum(i.quantity*i.unit_price),0) AS total
+FROM food_orders o LEFT JOIN order_items i USING(order_id)
+GROUP BY o.order_id;
 
--- B09_REPORT_2: total club revenue by month, aggregating the same daily source.
-SELECT
-    DATE_TRUNC('month', revenue_date::TIMESTAMP)::DATE AS revenue_month,
-    SUM(gross_payment_count)::BIGINT AS gross_payment_count,
-    SUM(payment_count)::BIGINT AS payment_count,
-    SUM(refunded_payment_count)::BIGINT AS refunded_payment_count,
-    SUM(gross_revenue_amount) AS gross_revenue_amount,
-    SUM(refunded_revenue_amount) AS refunded_revenue_amount,
-    SUM(revenue_amount) AS revenue_amount,
-    ROUND(SUM(revenue_amount) / NULLIF(SUM(payment_count), 0), 2) AS average_payment_amount
-FROM public.mv_daily_revenue
-GROUP BY DATE_TRUNC('month', revenue_date::TIMESTAMP)::DATE
-ORDER BY revenue_month;
+CREATE VIEW v_payment_revenue AS
+SELECT payment_id, (paid_at AT TIME ZONE 'Europe/Moscow')::date AS day,
+       CASE WHEN session_id IS NULL THEN 'order' ELSE 'session' END AS source, amount
+FROM payments;
 
--- B09_REPORT_3: session revenue by zone, tariff and payment method, live data.
-SELECT
-    z.zone_id,
-    z.name AS zone_name,
-    t.tariff_id,
-    t.name AS tariff_name,
-    p.method,
-    COUNT(*) AS gross_payment_count,
-    COUNT(*) FILTER (WHERE p.status = 'succeeded') AS payment_count,
-    COUNT(*) FILTER (WHERE p.status = 'refunded') AS refunded_payment_count,
-    SUM(p.amount) AS gross_revenue_amount,
-    COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'refunded'), 0) AS refunded_revenue_amount,
-    COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'succeeded'), 0) AS revenue_amount,
-    ROUND(AVG(p.amount) FILTER (WHERE p.status = 'succeeded'), 2) AS average_payment_amount,
-    ROUND(AVG(s.duration_minutes) FILTER (WHERE p.status = 'succeeded'), 2) AS average_duration_minutes
-FROM public.payments p
-JOIN public.sessions s ON s.session_id = p.session_id
-JOIN public.tariffs t ON t.tariff_id = s.tariff_id
-JOIN public.places pl ON pl.place_id = s.place_id
-JOIN public.zones z ON z.zone_id = pl.zone_id
-WHERE p.purpose = 'session'
-  AND p.status IN ('succeeded', 'refunded')
-  AND p.paid_at IS NOT NULL
-GROUP BY z.zone_id, z.name, t.tariff_id, t.name, p.method
-ORDER BY revenue_amount DESC, z.zone_id, t.tariff_id, p.method;
+CREATE MATERIALIZED VIEW mv_daily_revenue AS
+SELECT day, source, count(*) AS payment_count, sum(amount) AS revenue
+FROM v_payment_revenue GROUP BY day, source;
+CREATE UNIQUE INDEX daily_revenue_key ON mv_daily_revenue(day,source);
 
--- B09_REPORT_4: goods revenue by day and payment method, one row per payment.
--- Do not join order_items here: that would repeat a whole payment for each line.
-SELECT
-    (p.paid_at AT TIME ZONE 'Europe/Moscow')::DATE AS revenue_date,
-    p.method,
-    COUNT(*) AS gross_payment_count,
-    COUNT(*) FILTER (WHERE p.status = 'succeeded') AS payment_count,
-    COUNT(*) FILTER (WHERE p.status = 'refunded') AS refunded_payment_count,
-    SUM(p.amount) AS gross_revenue_amount,
-    COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'refunded'), 0) AS refunded_revenue_amount,
-    COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'succeeded'), 0) AS revenue_amount,
-    ROUND(AVG(p.amount) FILTER (WHERE p.status = 'succeeded'), 2) AS average_payment_amount
-FROM public.payments p
-JOIN public.food_orders fo ON fo.order_id = p.order_id
-WHERE p.purpose = 'order'
-  AND p.status IN ('succeeded', 'refunded')
-  AND p.paid_at IS NOT NULL
-GROUP BY (p.paid_at AT TIME ZONE 'Europe/Moscow')::DATE, p.method
-ORDER BY revenue_date, p.method;
+CREATE FUNCTION refresh_daily_revenue() RETURNS void
+LANGUAGE sql SET search_path = pg_catalog, public, pg_temp AS $$
+    REFRESH MATERIALIZED VIEW mv_daily_revenue;
+$$;
 
--- B09_REPORT_5: most sold products after full refunds, from saved line prices.
-WITH order_sales AS (
-    SELECT
-        oi.product_id,
-        p.payment_id,
-        p.status,
-        oi.quantity,
-        oi.unit_price
-    FROM public.payments p
-    JOIN public.food_orders fo ON fo.order_id = p.order_id
-    JOIN public.order_items oi ON oi.order_id = fo.order_id
-    WHERE p.purpose = 'order'
-      AND p.status IN ('succeeded', 'refunded')
-      AND p.paid_at IS NOT NULL
-), product_totals AS (
-    SELECT
-        product_id,
-        COUNT(DISTINCT payment_id) FILTER (WHERE status = 'succeeded') AS order_count,
-        SUM(quantity) AS gross_quantity,
-        COALESCE(SUM(quantity) FILTER (WHERE status = 'refunded'), 0) AS refunded_quantity,
-        SUM(CASE WHEN status = 'succeeded' THEN quantity ELSE 0 END) AS sold_quantity,
-        SUM(quantity * unit_price) AS gross_revenue_amount,
-        COALESCE(SUM(quantity * unit_price) FILTER (WHERE status = 'refunded'), 0) AS refunded_revenue_amount,
-        COALESCE(SUM(quantity * unit_price) FILTER (WHERE status = 'succeeded'), 0) AS revenue_amount
-    FROM order_sales
-    GROUP BY product_id
-    HAVING SUM(CASE WHEN status = 'succeeded' THEN quantity ELSE 0 END) > 0
+-- Install after the base schema. See queries.sql for psql examples.
+-- Callers order and paginate the complete results, after ranks and trends are computed.
+
+-- Current registered places define installed capacity. Unioning clipped session
+-- intervals per place prevents double counting overlapping historical sessions.
+CREATE OR REPLACE FUNCTION public.report_zone_utilization(p_from timestamptz, p_to timestamptz)
+RETURNS TABLE (
+    rank bigint, zone_id bigint, zone_name varchar, place_count bigint,
+    session_count bigint, occupied_minutes float8, capacity_minutes float8,
+    utilization_percent float8
 )
-SELECT
-    DENSE_RANK() OVER (ORDER BY pt.sold_quantity DESC) AS sales_rank,
-    pr.product_id,
-    pr.sku,
-    pr.name,
-    pr.category,
-    pt.order_count,
-    pt.gross_quantity,
-    pt.refunded_quantity,
-    pt.sold_quantity,
-    pt.gross_revenue_amount,
-    pt.refunded_revenue_amount,
-    pt.revenue_amount,
-    ROUND(pt.revenue_amount / NULLIF(pt.sold_quantity, 0), 2) AS average_unit_price,
-    ROUND(100.0 * pt.sold_quantity / NULLIF(SUM(pt.sold_quantity) OVER (), 0), 2) AS quantity_share_percent
-FROM product_totals pt
-JOIN public.products pr ON pr.product_id = pt.product_id
-ORDER BY pt.sold_quantity DESC, pt.revenue_amount DESC, pr.product_id;
+LANGUAGE sql STABLE
+BEGIN ATOMIC
+WITH clipped AS (
+    SELECT s.place_id, GREATEST(s.started_at,p_from) AS starts_at,
+           LEAST(COALESCE(s.ended_at,LEAST(s.planned_end_at,statement_timestamp())),p_to) AS ends_at
+    FROM public.sessions s
+    WHERE s.started_at < p_to AND COALESCE(s.ended_at,statement_timestamp()) > p_from
+), ranges AS (
+    SELECT place_id,COUNT(*)::bigint AS session_count,
+           range_agg(tstzrange(starts_at,ends_at,'[)')) AS occupied
+    FROM clipped WHERE ends_at > starts_at GROUP BY place_id
+), place_usage AS (
+    SELECT r.place_id,r.session_count,
+           SUM(EXTRACT(EPOCH FROM (upper(part)-lower(part)))) AS occupied_seconds
+    FROM ranges r CROSS JOIN LATERAL unnest(r.occupied) part
+    GROUP BY r.place_id,r.session_count
+), zone_totals AS (
+    SELECT z.zone_id,z.name AS zone_name,COUNT(p.place_id)::bigint AS place_count,
+           COALESCE(SUM(u.session_count),0)::bigint AS session_count,
+           COALESCE(SUM(u.occupied_seconds),0) AS occupied_seconds,
+           COUNT(p.place_id)*EXTRACT(EPOCH FROM (p_to-p_from)) AS capacity_seconds
+    FROM public.zones z LEFT JOIN public.places p ON p.zone_id=z.zone_id
+    LEFT JOIN place_usage u ON u.place_id=p.place_id GROUP BY z.zone_id,z.name
+)
+SELECT DENSE_RANK() OVER (ORDER BY COALESCE(occupied_seconds/NULLIF(capacity_seconds,0),0) DESC)::bigint,
+       zone_id,zone_name,place_count,session_count,
+       ROUND(occupied_seconds/60,2)::float8,ROUND(capacity_seconds/60,2)::float8,
+       ROUND(100*occupied_seconds/NULLIF(capacity_seconds,0),2)::float8
+FROM zone_totals;
+END;
+
+-- Moscow creation-day cohorts track current reservation outcomes. Zero days
+-- participate in LAG and the seven-day moving average.
+CREATE OR REPLACE FUNCTION public.report_reservation_trends(p_from timestamptz, p_to timestamptz)
+RETURNS TABLE (
+    day date, zone_id bigint, zone_name varchar, total bigint, pending bigint,
+    confirmed bigint, completed bigint, cancelled bigint,
+    previous_day_total bigint, day_change bigint, rolling_7_day_average float8,
+    average_lead_minutes float8
+)
+LANGUAGE sql STABLE
+BEGIN ATOMIC
+WITH days AS (
+    SELECT d::date AS day FROM generate_series(
+        ((p_from AT TIME ZONE 'Europe/Moscow')::date)::timestamp,
+        (((p_to-interval '1 microsecond') AT TIME ZONE 'Europe/Moscow')::date)::timestamp,
+        interval '1 day') d
+), cohorts AS (
+    SELECT (r.created_at AT TIME ZONE 'Europe/Moscow')::date AS day,p.zone_id,
+           COUNT(*)::bigint AS total,
+           COUNT(*) FILTER (WHERE r.status='pending')::bigint AS pending,
+           COUNT(*) FILTER (WHERE r.status='confirmed')::bigint AS confirmed,
+           COUNT(*) FILTER (WHERE r.status='completed')::bigint AS completed,
+           COUNT(*) FILTER (WHERE r.status='cancelled')::bigint AS cancelled,
+           AVG(EXTRACT(EPOCH FROM (r.starts_at-r.created_at))/60) AS average_lead_minutes
+    FROM public.reservations r JOIN public.places p ON p.place_id=r.place_id
+    WHERE r.created_at >= p_from AND r.created_at < p_to
+    GROUP BY 1,p.zone_id
+), complete_days AS (
+    SELECT d.day,z.zone_id,z.name AS zone_name,
+           COALESCE(c.total,0) AS total,COALESCE(c.pending,0) AS pending,
+           COALESCE(c.confirmed,0) AS confirmed,COALESCE(c.completed,0) AS completed,
+           COALESCE(c.cancelled,0) AS cancelled,c.average_lead_minutes
+    FROM days d CROSS JOIN public.zones z LEFT JOIN cohorts c ON c.day=d.day AND c.zone_id=z.zone_id
+), trends AS (
+    SELECT *,LAG(total) OVER (PARTITION BY zone_id ORDER BY day) AS previous_day_total,
+           AVG(total) OVER (PARTITION BY zone_id ORDER BY day ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) AS rolling_average
+    FROM complete_days
+)
+SELECT day,zone_id,zone_name,total,pending,confirmed,completed,cancelled,
+       previous_day_total,(total-previous_day_total)::bigint,
+       ROUND(rolling_average,2)::float8,ROUND(average_lead_minutes,2)::float8
+FROM trends;
+END;
+
+-- Session starts by tariff; saved duration, distinct players, rank and share.
+CREATE OR REPLACE FUNCTION public.report_tariff_usage(p_from timestamptz, p_to timestamptz)
+RETURNS TABLE (
+    rank bigint, tariff_id bigint, zone_id bigint, zone_name varchar, tariff_name varchar,
+    session_count bigint, unique_users bigint, completed_sessions bigint,
+    active_sessions bigint, booked_minutes bigint,
+    average_booked_minutes float8, share_percent float8
+)
+LANGUAGE sql STABLE
+BEGIN ATOMIC
+WITH usage AS (
+    SELECT tariff_id,COUNT(*)::bigint AS session_count,COUNT(DISTINCT user_id)::bigint AS unique_users,
+           COUNT(*) FILTER (WHERE status='completed')::bigint AS completed,
+           COUNT(*) FILTER (WHERE status='active')::bigint AS active,
+           SUM(duration_minutes)::bigint AS booked_minutes,AVG(duration_minutes) AS average_booked_minutes
+    FROM public.sessions WHERE started_at >= p_from AND started_at < p_to GROUP BY tariff_id
+), totals AS (
+    SELECT t.tariff_id,t.zone_id,z.name AS zone_name,t.name AS tariff_name,
+           COALESCE(u.session_count,0) AS session_count,COALESCE(u.unique_users,0) AS unique_users,
+           COALESCE(u.completed,0) AS completed,COALESCE(u.active,0) AS active,
+           COALESCE(u.booked_minutes,0) AS booked_minutes,
+           u.average_booked_minutes
+    FROM public.tariffs t JOIN public.zones z ON z.zone_id=t.zone_id LEFT JOIN usage u ON u.tariff_id=t.tariff_id
+)
+SELECT DENSE_RANK() OVER (ORDER BY session_count DESC)::bigint,
+       tariff_id,zone_id,zone_name,tariff_name,session_count,unique_users,completed,active,
+       booked_minutes,ROUND(average_booked_minutes,2)::float8,
+       ROUND(100.0*session_count/NULLIF(SUM(session_count) OVER (),0),2)::float8
+FROM totals;
+END;

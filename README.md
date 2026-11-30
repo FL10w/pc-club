@@ -1,45 +1,33 @@
-# pc-club — информационная система компьютерного клуба
+# Компьютерный клуб
 
-Go REST API и PostgreSQL 18: бронирование и игровые сессии, кошелёк, продажа товаров и отчёты.
+Учебный REST API на Go и PostgreSQL 18. Можно забронировать компьютер, начать и оплатить игровую сессию, купить товары и посмотреть отчёты. Наличные и карта моделируются записью в БД.
 
-## Запуск и демо
+## Запуск
 
-Скопируйте `.env.example` в `.env` и задайте разные случайные `POSTGRES_PASSWORD` и `APP_DB_PASSWORD` (от 16 символов). Не коммитьте `.env`.
+Скопируйте `.env.example` в `.env` и задайте два разных случайных пароля. Затем выполните:
 
 ```sh
 docker compose up --build --wait
-python tests/scripts/verify_demo.py
 ```
 
-Откройте [Swagger](http://localhost:8080/swagger/). Демо показывает пополнение кошелька, бронь и игровую сессию, заказ и оплату. Если задан другой `APP_PORT`, передайте скрипту `--base-url` с этим портом. API предназначен для локальной демонстрации: полноценной аутентификации нет, порт БД не публикуется.
+Откройте [Swagger](http://localhost:8080/swagger/). Порт можно изменить в `APP_PORT`. Первое развёртывание создаёт схему, загружает демоданные и выдаёт права роли `pcclub_app`. При `COURSE_SEED=false` создаётся пустая схема. API доступно локально и предназначено для учебного показа.
 
-## Материалы для сдачи
+Compose использует проект `pcclub-coursework-simple` со своим томом. Для параллельного запуска двух версий укажите разные порты. Аддитивная [миграция цены](SQL_Scripts/migration_pricing.sql) применяется к базовой схеме этой ветки и сохраняет старые суммы. Инструкция и проверка миграции есть в [плане защиты](docs/defense-guide.md).
 
-- [ER-модель и ограничения](docs/database-design.md)
-- [Что показать на защите](docs/defense-guide.md)
-- [Где закрыт каждый пункт ТЗ](docs/coursework-compliance.md)
-
-Путь запроса: [маршрутизатор](internal/api/router.go) → [сервис и транзакция](internal/service) → [репозиторий и SQL](internal/repository). Пустой том получает [схему](SQL_Scripts/install.sql), [учебные данные](SQL_Scripts/coursework_data.sql) при `COURSE_SEED=true` и [роль `pcclub_app`](SQL_Scripts/app_role.sql).
-
-## Обновление существующей базы
-
-Сделайте резервную копию. Схему поверх существующих таблиц не устанавливайте, том не удаляйте.
-
-```sh
-docker compose stop app
-docker compose exec db psql -X -U pcclub_owner -d pcclub -v ON_ERROR_STOP=1 -f /opt/pcclub/SQL_Scripts/upgrade.sql
-docker compose exec db psql -X -U pcclub_owner -d pcclub -v ON_ERROR_STOP=1 -f /opt/pcclub/SQL_Scripts/app_role.sql
-docker compose up --build --wait app
-```
-
-При смене `APP_DB_PASSWORD` после остановки `app` и правки `.env` сначала обновите окружение `db` через `docker compose up -d --wait db`. Потом примените `app_role.sql` и запустите `app`. Пароль владельца существующей БД меняется отдельно.
-
-## Проверки
+## Проверки и импорт
 
 ```sh
 go test ./...
 go vet ./...
-go test -tags integration ./... -count=1
+docker compose exec db psql -X -U pcclub_owner -d pcclub -f /opt/pcclub/SQL_Scripts/checks.sql
+docker compose exec db psql -X -U pcclub_owner -d pcclub -f /opt/pcclub/SQL_Scripts/queries.sql
+docker compose exec app /app/import-products /app/data/products.csv
 ```
 
-Для интеграции задайте `TEST_POSTGRES_URL` на **отдельную** БД под ролью с `CREATEDB` и возможностью установить `btree_gist`. Без переменной PostgreSQL-тесты пропускаются. `COURSE_PYTHON=python3` включает тест демо-скрипта; `B12_BROWSER_EXECUTABLE` — браузерный тест Swagger.
+CSV проверяется целиком перед записью. Если одна строка конфликтует с БД, откатывается вся загрузка. Для интеграционного теста задайте `PC_CLUB_TEST_URL` на отдельную установленную БД под ролью `pcclub_app` и выполните `go test ./tests/api -run TestCourseworkAgainstPostgreSQL -count=1 -v`. Тест добавляет контрольные записи. Для ручного запуска Go читает параметры подключения из `DATABASE_URL` или стандартных переменных `PG*`.
+
+- [План демонстрации](docs/defense-guide.md)
+- [ER-диаграмма и правила модели](docs/database-design.md)
+- [Соответствие исходному ТЗ](docs/coursework-compliance.md)
+- [Планы запросов и замеры](docs/performance.md)
+- [Пояснительная записка Word](docs/explanatory-note.docx), её [текст](docs/explanatory-note.md) и [индивидуальный вклад](docs/contributions.md)

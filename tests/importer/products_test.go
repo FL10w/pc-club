@@ -16,7 +16,7 @@ func TestProductsCSVValidatesBeforeDatabaseWrites(t *testing.T) {
 		"sku,name,category,price,stock_quantity\n",
 		"sku,name,category,price,stock_quantity\na,A,C,NaN,1\n",
 	} {
-		if _, err := importer.Products(t.Context(), nil, nil, strings.NewReader(body)); err == nil {
+		if _, err := importer.Products(t.Context(), nil, strings.NewReader(body)); err == nil {
 			t.Fatalf("invalid CSV accepted: %q", body)
 		}
 	}
@@ -27,7 +27,7 @@ func TestProductsCSVPreservesMoneyAndOptionalFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0].Price != 120.5 || rows[0].StockQuantity != 0 || *rows[0].Description != "line, one" || *rows[0].IsActive {
+	if len(rows) != 1 || rows[0].Price != "120.50" || rows[0].StockQuantity != 0 || *rows[0].Description != "line, one" || *rows[0].IsActive {
 		t.Fatalf("incorrect parsed products: %+v", rows)
 	}
 }

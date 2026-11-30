@@ -1,5 +1,4 @@
-// Package importer loads external files through existing use cases. It does
-// not maintain a second implementation of product SQL or business validation.
+// Package importer loads external files in one transaction after validating the complete batch.
 package importer
 
 import (
@@ -11,16 +10,22 @@ import (
 	"strconv"
 	"strings"
 
-	"myproject/internal/database"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"myproject/internal/money"
-	"myproject/internal/service"
 )
 
 const MaxProductRows = 1000
 
+type Product struct {
+	SKU, Name, Category, Price string
+	StockQuantity              int
+	Description                *string
+	IsActive                   *bool
+}
+
 // Products validates the CSV, then imports the complete file in one transaction.
-// A SKU conflict, invalid product or mandatory audit error rolls back every row.
-func Products(ctx context.Context, db database.DB, products *service.ProductService, source io.Reader) ([]int64, error) {
+// A SKU conflict or database validation failure rolls back every row.
+func Products(ctx context.Context, db *pgxpool.Pool, source io.Reader) ([]int64, error) {
 	inputs, err := ReadProducts(source)
 	if err != nil {
 		return nil, err
@@ -32,11 +37,15 @@ func Products(ctx context.Context, db database.DB, products *service.ProductServ
 	defer tx.Rollback(ctx)
 	ids := make([]int64, 0, len(inputs))
 	for i, input := range inputs {
-		product, err := products.CreateProduct(ctx, tx, input)
+		var productID int64
+		err := tx.QueryRow(ctx, `INSERT INTO products(sku,name,category,price,stock_quantity,description,is_active)
+            VALUES($1,$2,$3,$4::text::numeric,$5,coalesce($6,''),coalesce($7,true))
+            RETURNING product_id`, input.SKU, input.Name, input.Category, input.Price, input.StockQuantity,
+			input.Description, input.IsActive).Scan(&productID)
 		if err != nil {
 			return nil, fmt.Errorf("CSV row %d: %w", i+2, err)
 		}
-		ids = append(ids, product.ProductID)
+		ids = append(ids, productID)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
@@ -44,7 +53,7 @@ func Products(ctx context.Context, db database.DB, products *service.ProductServ
 	return ids, nil
 }
 
-func ReadProducts(source io.Reader) ([]service.CreateProductInput, error) {
+func ReadProducts(source io.Reader) ([]Product, error) {
 	limited := &io.LimitedReader{R: source, N: (4 << 20) + 1}
 	reader := csv.NewReader(limited)
 	header, err := reader.Read()
@@ -69,7 +78,7 @@ func ReadProducts(source io.Reader) ([]service.CreateProductInput, error) {
 			return nil, fmt.Errorf("missing CSV column %q", key)
 		}
 	}
-	result := make([]service.CreateProductInput, 0)
+	result := make([]Product, 0)
 	seen := map[string]bool{}
 	for {
 		record, err := reader.Read()
@@ -84,16 +93,16 @@ func ReadProducts(source io.Reader) ([]service.CreateProductInput, error) {
 			return nil, fmt.Errorf("CSV must contain at most %d products", MaxProductRows)
 		}
 		get := func(key string) string { return strings.TrimSpace(record[columns[key]]) }
-		input := service.CreateProductInput{SKU: get("sku"), Name: get("name"), Category: get("category")}
+		input := Product{SKU: get("sku"), Name: get("name"), Category: get("category")}
 		if input.SKU == "" || input.Name == "" || input.Category == "" || seen[input.SKU] {
 			return nil, fmt.Errorf("CSV row %d: missing required text or duplicate SKU", row)
 		}
 		seen[input.SKU] = true
-		cents, err := money.ParseCents(get("price"))
+		_, err = money.ParseCents(get("price"))
 		if err != nil {
 			return nil, fmt.Errorf("CSV row %d: invalid decimal price", row)
 		}
-		input.Price = float64(cents) / 100
+		input.Price = get("price")
 		quantity, err := strconv.ParseInt(get("stock_quantity"), 10, 32)
 		if err != nil || quantity < 0 {
 			return nil, fmt.Errorf("CSV row %d: invalid stock quantity", row)
