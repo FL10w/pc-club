@@ -30,4 +30,4 @@ CSV проверяется целиком перед записью. Если о
 - [ER-диаграмма и правила модели](docs/database-design.md)
 - [Соответствие исходному ТЗ](docs/coursework-compliance.md)
 - [Планы запросов и замеры](docs/performance.md)
-- [Пояснительная записка Word](docs/explanatory-note.docx), её [текст](docs/explanatory-note.md) и [индивидуальный вклад](docs/contributions.md)
+- [Индивидуальный вклад](docs/contributions.md)
