@@ -12,6 +12,7 @@ ALTER TABLE reservations
     ADD CONSTRAINT no_overlapping_bookings EXCLUDE USING gist (
         place_id WITH =, tstzrange(starts_at, ends_at, '[)') WITH &&
     ) WHERE (status = 'confirmed');
+\ir pricing.sql
 \ir operations.sql
 DROP FUNCTION IF EXISTS change_booking(bigint,text);
 DROP FUNCTION IF EXISTS calculate_order_total(bigint);

@@ -17,9 +17,16 @@ BEGIN
     SELECT * INTO STRICT quote FROM calculate_session_price(p,t,'2026-11-23 15:59:59+03');
     ASSERT quote.total_price=80 AND quote.zone_load_percent=20;
     ASSERT (SELECT total_price FROM calculate_session_price(p,t,'2026-11-23 16:00+03'))=100;
+    ASSERT (SELECT total_price FROM calculate_session_price(p,t,'2026-11-23 17:59:59+03'))=100;
     ASSERT (SELECT total_price FROM calculate_session_price(p,t,'2026-11-23 18:00+03'))=120;
+    ASSERT (SELECT total_price FROM calculate_session_price(p,t,'2026-11-23 22:59:59+03'))=120;
     ASSERT (SELECT total_price FROM calculate_session_price(p,t,'2026-11-23 23:00+03'))=100;
     ASSERT (SELECT total_price FROM calculate_session_price(p,t,'2026-11-28 18:00+03'))=115;
+
+    UPDATE pricing_rules SET starts_local='15:00' WHERE rule_code='evening';
+    ASSERT (SELECT total_price FROM calculate_session_price(p,t,'2026-11-23 15:30+03'))=120;
+    ASSERT (SELECT total_price FROM calculate_session_price(p,t,'2026-11-29 15:30+03'))=115;
+    UPDATE pricing_rules SET starts_local='18:00' WHERE rule_code='evening';
 
     SELECT b.reservation_id INTO r FROM book_place(u,p,now()+interval '3 hours',now()+interval '4 hours','check') b;
     ASSERT (SELECT status FROM reservations WHERE reservation_id=r)='confirmed';

@@ -26,9 +26,9 @@ func main() {
 		log.Fatal(err)
 	}
 	defer db.Close()
-	ids, err := importer.Products(ctx, db, source)
+	count, err := importer.Products(ctx, db, source)
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("imported %d products", len(ids))
+	log.Printf("imported %d products", count)
 }

@@ -1,7 +1,7 @@
 
 -- Weekend takes precedence over the weekday bands. The busy factor is independent.
 -- The candidate is counted. The ratio is compared before rounding for display.
-CREATE FUNCTION calculate_session_price(p_place bigint, p_tariff bigint, p_start timestamptz)
+CREATE OR REPLACE FUNCTION calculate_session_price(p_place bigint, p_tariff bigint, p_start timestamptz)
 RETURNS TABLE (
     duration_minutes integer, base_price numeric, time_multiplier numeric,
     occupancy_multiplier numeric, zone_load_percent numeric, total_price numeric
@@ -31,18 +31,24 @@ AS $$
            factor.busy, round(l.percent, 2), round(x.price * band.multiplier * factor.busy, 2)
     FROM selected x
     JOIN loads l USING (zone_id)
-    CROSS JOIN LATERAL (
-        SELECT r.multiplier FROM pricing_rules r WHERE
-            r.rule_code = 'ordinary'
-            OR (r.rule_code = 'weekend' AND extract(isodow FROM x.local_start) >= 6)
-            OR (r.rule_code IN ('weekday_day','evening') AND extract(isodow FROM x.local_start) < 6
-                AND x.local_start::time >= r.starts_local AND x.local_start::time < r.ends_local)
-        ORDER BY CASE r.rule_code WHEN 'weekend' THEN 1 WHEN 'evening' THEN 2
-                     WHEN 'weekday_day' THEN 3 ELSE 4 END
-        LIMIT 1
-    ) band
     JOIN pricing_rules busy ON busy.rule_code = 'busy'
+    LEFT JOIN pricing_rules weekend ON weekend.rule_code = 'weekend'
+    LEFT JOIN pricing_rules evening ON evening.rule_code = 'evening'
+    LEFT JOIN pricing_rules weekday_day ON weekday_day.rule_code = 'weekday_day'
+    LEFT JOIN pricing_rules ordinary ON ordinary.rule_code = 'ordinary'
+    CROSS JOIN LATERAL (
+        SELECT CASE
+            WHEN extract(isodow FROM x.local_start) >= 6
+                THEN coalesce(weekend.multiplier, ordinary.multiplier)
+            WHEN x.local_start::time >= evening.starts_local AND x.local_start::time < evening.ends_local
+                THEN evening.multiplier
+            WHEN x.local_start::time >= weekday_day.starts_local AND x.local_start::time < weekday_day.ends_local
+                THEN weekday_day.multiplier
+            ELSE ordinary.multiplier
+        END
+    ) band(multiplier)
     CROSS JOIN LATERAL (
         SELECT CASE WHEN l.percent >= busy.min_load_percent THEN busy.multiplier ELSE 1.00 END
-    ) factor(busy);
+    ) factor(busy)
+    WHERE band.multiplier IS NOT NULL;
 $$;

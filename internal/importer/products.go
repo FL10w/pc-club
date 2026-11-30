@@ -22,33 +22,29 @@ type Product struct {
 	StockQuantity              int
 }
 
-// Products validates the CSV, then imports the complete file in one transaction.
+// Products validates the CSV and returns the number of rows committed.
 // A SKU conflict or database validation failure rolls back every row.
-func Products(ctx context.Context, db *pgxpool.Pool, source io.Reader) ([]int64, error) {
+func Products(ctx context.Context, db *pgxpool.Pool, source io.Reader) (int, error) {
 	inputs, err := ReadProducts(source)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	tx, err := db.Begin(ctx)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	ids := make([]int64, 0, len(inputs))
 	for i, input := range inputs {
-		var productID int64
-		err := tx.QueryRow(ctx, `INSERT INTO products(sku,name,category,price,stock_quantity)
-            VALUES($1,$2,$3,$4::text::numeric,$5)
-            RETURNING product_id`, input.SKU, input.Name, input.Category, input.Price, input.StockQuantity).Scan(&productID)
+		_, err := tx.Exec(ctx, `INSERT INTO products(sku,name,category,price,stock_quantity)
+            VALUES($1,$2,$3,$4::text::numeric,$5)`, input.SKU, input.Name, input.Category, input.Price, input.StockQuantity)
 		if err != nil {
-			return nil, fmt.Errorf("CSV row %d: %w", i+2, err)
+			return 0, fmt.Errorf("CSV row %d: %w", i+2, err)
 		}
-		ids = append(ids, productID)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+		return 0, err
 	}
-	return ids, nil
+	return len(inputs), nil
 }
 
 func ReadProducts(source io.Reader) ([]Product, error) {

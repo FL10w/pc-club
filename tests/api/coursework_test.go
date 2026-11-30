@@ -85,8 +85,8 @@ func TestCourseworkAgainstPostgreSQL(t *testing.T) {
 
 	// An existing SKU at the end of the batch rolls back the valid first row.
 	csv := "sku,name,category,price,stock_quantity\nCSV-" + suffix + ",A,Drinks,1.00,1\nA-" + suffix + ",B,Drinks,2.00,1"
-	if _, err := importer.Products(ctx, db, strings.NewReader(csv)); err == nil {
-		t.Fatal("import accepted existing SKU")
+	if imported, err := importer.Products(ctx, db, strings.NewReader(csv)); err == nil || imported != 0 {
+		t.Fatalf("conflicting CSV reported %d imported rows, error %v", imported, err)
 	}
 	var count int
 	if err := db.QueryRow(ctx, "SELECT count(*) FROM products WHERE sku=$1", "CSV-"+suffix).Scan(&count); err != nil || count != 0 {
