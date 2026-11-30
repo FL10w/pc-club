@@ -107,12 +107,16 @@ BEGIN
 END;
 $$;
 
--- Normative pricing and compatibility checks run before inserting a live session.
+-- The trigger takes the zone lock before validating and pricing a live session.
 CREATE OR REPLACE FUNCTION prepare_session() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE q record; r reservations;
 BEGIN
     PERFORM lock_place_zone(NEW.place_id);
+    PERFORM 1 FROM users WHERE user_id=NEW.user_id AND status='active' FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'active user required' USING ERRCODE='23514';
+    END IF;
     NEW.started_at := clock_timestamp();
     SELECT * INTO q FROM calculate_session_price(NEW.place_id,NEW.tariff_id,NEW.started_at);
     IF NOT FOUND THEN
@@ -151,11 +155,6 @@ RETURNS sessions LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE s sessions;
 BEGIN
-    PERFORM lock_place_zone(p_place);
-    PERFORM 1 FROM users WHERE user_id=p_user AND status='active' FOR SHARE;
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'active user required' USING ERRCODE='23514';
-    END IF;
     INSERT INTO sessions(user_id,place_id,tariff_id,reservation_id)
     VALUES (p_user,p_place,p_tariff,p_booking) RETURNING * INTO s;
     INSERT INTO payments(user_id,session_id,amount,method)

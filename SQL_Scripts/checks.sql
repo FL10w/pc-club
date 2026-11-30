@@ -34,6 +34,15 @@ BEGIN
     ASSERT EXISTS (SELECT FROM audit_log WHERE entity_name='reservations' AND entity_id=r
                    AND operation='UPDATE' AND old_data->>'status'='confirmed' AND new_data->>'status'='cancelled');
 
+    UPDATE users SET status='inactive' WHERE user_id=u;
+    BEGIN
+        PERFORM start_session(u,p,t,NULL,'cash');
+        RAISE EXCEPTION 'inactive user started a session';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    UPDATE users SET status='active' WHERE user_id=u;
+    ASSERT NOT EXISTS (SELECT FROM sessions WHERE place_id=p);
+
     BEGIN
         PERFORM start_session(u,p,t,NULL,'invalid method');
         RAISE EXCEPTION 'bad payment accepted';
@@ -127,7 +136,7 @@ BEGIN
     SELECT session_count, booked_minutes INTO STRICT n, actual
     FROM report_tariff_usage('2020-01-02 00:00+03','2020-01-03 00:00+03') WHERE tariff_id=t;
     ASSERT n=1 AND actual=60;
-    PERFORM refresh_daily_revenue();
+    REFRESH MATERIALIZED VIEW mv_daily_revenue;
     SELECT payment_count, revenue INTO STRICT n, actual
     FROM mv_daily_revenue WHERE day=DATE '2020-01-02' AND source='session';
     ASSERT n=1 AND actual=100;

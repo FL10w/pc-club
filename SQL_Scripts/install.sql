@@ -16,6 +16,7 @@ ALTER TABLE reservations
 DROP FUNCTION IF EXISTS change_booking(bigint,text);
 DROP FUNCTION IF EXISTS calculate_order_total(bigint);
 DROP FUNCTION IF EXISTS report_reservation_trends(timestamptz,timestamptz);
+DROP FUNCTION IF EXISTS refresh_daily_revenue();
 REVOKE EXECUTE ON FUNCTION cancel_booking(bigint) FROM PUBLIC;
 SELECT 'GRANT EXECUTE ON FUNCTION cancel_booking(bigint) TO pcclub_app'
 WHERE EXISTS (SELECT FROM pg_roles WHERE rolname='pcclub_app') \gexec

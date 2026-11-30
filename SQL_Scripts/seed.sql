@@ -53,5 +53,5 @@ SELECT o.user_id,o.order_id,v.total,'card',o.paid_at
 FROM food_orders o JOIN v_order_totals v USING(order_id) WHERE o.status='paid';
 
 SELECT book_place(1,2,now()+interval '1 day',now()+interval '1 day 2 hours','Пробная бронь');
-SELECT refresh_daily_revenue();
+REFRESH MATERIALIZED VIEW mv_daily_revenue;
 COMMIT;

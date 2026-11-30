@@ -8,11 +8,6 @@ SELECT day, source, count(*) AS payment_count, sum(amount) AS revenue
 FROM v_payment_revenue GROUP BY day, source;
 CREATE UNIQUE INDEX daily_revenue_key ON mv_daily_revenue(day,source);
 
-CREATE FUNCTION refresh_daily_revenue() RETURNS void
-LANGUAGE sql SET search_path = pg_catalog, public, pg_temp AS $$
-    REFRESH MATERIALIZED VIEW mv_daily_revenue;
-$$;
-
 -- Install after the base schema. See queries.sql for psql examples.
 -- Callers order and paginate the complete results, after ranks and trends are computed.
 

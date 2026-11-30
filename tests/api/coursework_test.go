@@ -212,7 +212,8 @@ func TestCourseworkAgainstPostgreSQL(t *testing.T) {
 	call("GET", "/api/reports/zone-utilization"+period, "", 200)
 	call("GET", "/api/reports/daily-revenue", "", 200)
 	for _, query := range []string{"SELECT * FROM audit_log", "UPDATE payments SET amount=0",
-		"UPDATE products SET stock_quantity=0", "CREATE TABLE forbidden(id int)"} {
+		"UPDATE products SET stock_quantity=0", "REFRESH MATERIALIZED VIEW mv_daily_revenue",
+		"CREATE TABLE forbidden(id int)"} {
 		_, err = db.Exec(ctx, query)
 		var pg *pgconn.PgError
 		if !errors.As(err, &pg) || pg.Code != "42501" {

@@ -28,8 +28,6 @@ docker compose up --build --wait
 ```sh
 go test ./...
 go vet ./...
-docker compose exec db psql -X -U pcclub_owner -d pcclub -f /opt/pcclub/SQL_Scripts/checks.sql
-docker compose exec db psql -X -U pcclub_owner -d pcclub -f /opt/pcclub/SQL_Scripts/queries.sql
 docker compose exec app /app/import-products /app/data/products.csv
 ```
 
@@ -37,8 +35,7 @@ docker compose exec app /app/import-products /app/data/products.csv
 
 Для интеграционного теста задайте `PC_CLUB_TEST_URL` на отдельную установленную БД под ролью `pcclub_app` и выполните `go test ./tests/api -run TestCourseworkAgainstPostgreSQL -count=1 -v`. Тест добавляет контрольные записи. Для ручного запуска Go читает параметры подключения из `DATABASE_URL` или стандартных переменных `PG*`.
 
-- [План демонстрации](docs/defense-guide.md)
+- [План защиты и соответствие ТЗ](docs/defense-guide.md)
 - [ER-диаграмма и правила модели](docs/database-design.md)
-- [Соответствие исходному ТЗ](docs/coursework-compliance.md)
 - [Планы запросов и замеры](docs/performance.md)
 - [Индивидуальный вклад](docs/contributions.md)
