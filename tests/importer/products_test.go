@@ -13,6 +13,9 @@ func TestProductsCSVValidatesBeforeDatabaseWrites(t *testing.T) {
 		"sku,name,category,price,stock_quantity\na,A,C,1.00,-1\n",
 		"sku,name,category,price,stock_quantity\na,A,C,1.00,1\na,B,C,2.00,1\n",
 		"sku,name,price,stock_quantity\na,A,1.00,1\n",
+		"name,sku,category,price,stock_quantity\nA,a,C,1.00,1\n",
+		"sku,name,category,price,stock_quantity,description\na,A,C,1.00,1,ignored\n",
+		"sku,name,category,price,stock_quantity\na,A,C,1.00,1,ignored\n",
 		"sku,name,category,price,stock_quantity\n",
 		"sku,name,category,price,stock_quantity\na,A,C,NaN,1\n",
 	} {
@@ -22,12 +25,13 @@ func TestProductsCSVValidatesBeforeDatabaseWrites(t *testing.T) {
 	}
 }
 
-func TestProductsCSVPreservesMoneyAndOptionalFields(t *testing.T) {
-	rows, err := importer.ReadProducts(strings.NewReader("\ufeffsku,name,category,price,stock_quantity,description,is_active\na,A,C,120.50,0,\"line, one\",false\n"))
+func TestProductsCSVPreservesMoneyAndQuotedFields(t *testing.T) {
+	rows, err := importer.ReadProducts(strings.NewReader("\ufeffsku,name,category,price,stock_quantity\r\n a ,\"A, B\",C,120.50,0\r\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0].Price != "120.50" || rows[0].StockQuantity != 0 || *rows[0].Description != "line, one" || *rows[0].IsActive {
+	want := importer.Product{SKU: "a", Name: "A, B", Category: "C", Price: "120.50", StockQuantity: 0}
+	if len(rows) != 1 || rows[0] != want {
 		t.Fatalf("incorrect parsed products: %+v", rows)
 	}
 }

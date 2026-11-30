@@ -33,7 +33,9 @@ docker compose exec db psql -X -U pcclub_owner -d pcclub -f /opt/pcclub/SQL_Scri
 docker compose exec app /app/import-products /app/data/products.csv
 ```
 
-CSV проверяется целиком перед записью. Если одна строка конфликтует с БД, откатывается вся загрузка. Для интеграционного теста задайте `PC_CLUB_TEST_URL` на отдельную установленную БД под ролью `pcclub_app` и выполните `go test ./tests/api -run TestCourseworkAgainstPostgreSQL -count=1 -v`. Тест добавляет контрольные записи. Для ручного запуска Go читает параметры подключения из `DATABASE_URL` или стандартных переменных `PG*`.
+Импорт принимает CSV с заголовком `sku,name,category,price,stock_quantity`. Колонки идут в указанном порядке. Цена пишется через точку, остаток указывается целым неотрицательным числом. Весь файл проверяется перед записью. Если одна строка конфликтует с БД, откатывается вся загрузка.
+
+Для интеграционного теста задайте `PC_CLUB_TEST_URL` на отдельную установленную БД под ролью `pcclub_app` и выполните `go test ./tests/api -run TestCourseworkAgainstPostgreSQL -count=1 -v`. Тест добавляет контрольные записи. Для ручного запуска Go читает параметры подключения из `DATABASE_URL` или стандартных переменных `PG*`.
 
 - [План демонстрации](docs/defense-guide.md)
 - [ER-диаграмма и правила модели](docs/database-design.md)
