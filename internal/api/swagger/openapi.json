@@ -2,8 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Компьютерный клуб",
-    "version": "2.0.0",
-    "description": "Учебное API. Наличные и карта моделируются записью платежа в PostgreSQL."
+    "version": "2.0.0"
   },
   "paths": {
     "/api/users": {
@@ -2544,6 +2543,36 @@
           }
         },
         "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Начальная дата включительно (YYYY-MM-DD). Не позже to, если заданы обе даты.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Конечная дата включительно (YYYY-MM-DD).",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "Источник выручки: игровые сессии или заказы.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "session",
+                "order"
+              ]
+            }
+          },
           {
             "$ref": "#/components/parameters/Limit"
           },

@@ -5,15 +5,134 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>pc-club — API курсового проекта</title>
   <link rel="stylesheet" href="./swagger-ui/swagger-ui.css">
+  <style>
+    .swagger-ui .demo-scenarios { color: #3b4151; font-family: sans-serif; line-height: 1.5; }
+    .demo-scenarios details { border-top: 1px solid #ddd; padding: .6rem 0; }
+    .demo-scenarios summary { cursor: pointer; font-weight: 700; }
+    .demo-scenarios li { margin: .65rem 0; }
+    .demo-scenarios .demo-operation { display: inline-flex; align-items: center; gap: .4rem; margin: 0 .25rem 0 0; padding-right: .3rem; color: inherit; }
+    .demo-scenarios .demo-operation .opblock-summary-method { min-width: 3.2rem; padding: 0 .3rem; font-size: .75rem; }
+    .demo-scenarios pre { overflow: auto; background: #f0f0f0; padding: .6rem; }
+    .demo-scenarios [role="status"] { margin-left: .5rem; }
+  </style>
 </head>
 <body>
-  <header>
-    <h1>pc-club: управление компьютерным клубом и отчёты</h1>
-    <p>OpenAPI 3.0 · Курсовой проект · <a href="./openapi.json">Скачать спецификацию</a></p>
-    <p>Try it out отправляет реальные запросы к этому серверу. Для демонстрации используйте тестовую базу.</p>
-    <p>Поиск доступности показывает состояние на момент запроса и не бронирует место.</p>
-    <p>API сессий и бронирований пока не имеет авторизации: используйте доверенную демонстрационную среду.</p>
-  </header>
+  <template id="demo-scenarios">
+    <section class="demo-scenarios" aria-labelledby="demo-scenarios-title">
+      <h2 id="demo-scenarios-title">Сценарии демонстрации</h2>
+
+
+      <details>
+        <summary>1. Бронирование компьютера</summary>
+        <ol>
+          <li><a data-operation>GET /api/users</a> Укажите <code>status=active</code>. <b>200:</b> выберите <code>user_id</code>.</li>
+          <li><a data-operation>GET /api/zones</a> Укажите <code>is_active=true</code>. <b>200:</b> выберите <code>zone_id</code>.</li>
+          <li><a data-operation>GET /api/places/available</a> Укажите выбранный <code>zone_id</code> и даты <code>starts_at</code>, <code>ends_at</code> из примера ниже или свой будущий интервал (RFC3339 с часовым поясом, не более 24 часов). <b>200:</b> выберите <code>place_id</code>. Если список пуст, измените интервал.</li>
+          <li><a data-operation>POST /api/reservations</a> Подставьте выбранные <code>user_id</code>, <code>place_id</code> и тот же интервал. <b>201:</b> сохраните <code>reservation_id</code>.
+            <p>Время в примере рассчитано при открытии страницы. Если начало прошло, обновите страницу или укажите новый интервал.</p>
+            <pre><code data-booking-example></code></pre>
+          </li>
+          <li><a data-operation>GET /api/reservations/{id}</a> Подставьте <code>reservation_id</code> в <code>id</code>. <b>200:</b> <code>status: confirmed</code>.</li>
+          <li><a data-operation>POST /api/reservations/{id}/cancel</a> После показа отмените созданную бронь по её <code>id</code>, без тела запроса. <b>200:</b> <code>status: cancelled</code>.</li>
+        </ol>
+      </details>
+
+      <details>
+        <summary>2. Игровая сессия и динамическое ценообразование</summary>
+        <ol>
+          <li><a data-operation>GET /api/users</a> Укажите <code>status=active</code>. <b>200:</b> выберите <code>user_id</code>.</li>
+          <li><a data-operation>GET /api/places</a> Укажите <code>status=active</code> и выберите место в активной зоне. <b>200:</b> возьмите <code>place_id</code> и <code>zone_id</code>.</li>
+          <li><a data-operation>GET /api/tariffs</a> Передайте тот же <code>zone_id</code> и <code>is_active=true</code>. <b>200:</b> выберите <code>tariff_id</code>; длительность указана в <code>duration_minutes</code>.</li>
+          <li><a data-operation>GET /api/places/available</a> Перед запуском проверьте место на всю длительность тарифа: передайте <code>zone_id</code>, <code>starts_at</code> (текущее время) и <code>ends_at</code> (текущее время плюс длительность) в RFC3339. <b>200:</b> место есть в списке.</li>
+          <li><a data-operation>GET /api/pricing-rules</a> Без параметров. <b>200:</b> коэффициенты, часы и порог загрузки.</li>
+          <li><a data-operation>GET /api/session-price</a> Передайте <code>place_id</code>, <code>tariff_id</code> и <code>starts_at</code> в RFC3339. <b>200:</b> <code>total_price</code> — произведение <code>base_price</code>, <code>time_multiplier</code> и <code>occupancy_multiplier</code> с округлением до копеек.
+            <p>С теми же ID сравните будний день в 12:00 и 19:00 и выходной в 12:00 по Москве (<code>+03:00</code>). Выберите время без активных сессий и сравните <code>time_multiplier</code>: правило выходного важнее почасовых.</p>
+            <p>Для показа загрузки сравните цену свободного места до и после запуска пробных сессий на других местах той же зоны. В обоих запросах задайте текущее время. Сравните <code>zone_load_percent</code> и <code>occupancy_multiplier</code>: коэффициент меняется на пороге <code>min_load_percent</code> правила <code>busy</code>, а выбранное место уже входит в расчёт.</p>
+          </li>
+          <li><a data-operation>POST /api/sessions</a> Подставьте ID пользователя, свободного места и тарифа одной зоны. <b>201:</b> получите <code>session_id</code> и <code>total_price</code>. Фактическая цена рассчитывается на момент запуска, не по времени предварительного запроса.
+            <pre><code>{
+  "user_id": null,
+  "place_id": null,
+  "tariff_id": null,
+  "method": "card"
+}</code></pre>
+          </li>
+          <li><a data-operation>GET /api/payments</a> Укажите <code>session_id</code>. <b>200:</b> один платёж с <code>amount</code>, равным <code>total_price</code>.</li>
+          <li><a data-operation>POST /api/sessions/{id}/complete</a> Подставьте <code>session_id</code> в <code>id</code>, без тела запроса. <b>200:</b> <code>status: completed</code>, заполнено <code>ended_at</code>. Так же завершите все вспомогательные сессии.</li>
+        </ol>
+      </details>
+
+      <details>
+        <summary>3. Покупка товаров</summary>
+        <ol>
+          <li><a data-operation>GET /api/users</a> Укажите <code>status=active</code>. <b>200:</b> выберите <code>user_id</code>.</li>
+          <li><a data-operation>GET /api/products</a> Укажите <code>is_active=true</code>. <b>200:</b> выберите <code>product_id</code> товара с положительным остатком.</li>
+          <li><a data-operation>GET /api/products/{id}</a> Подставьте <code>product_id</code> в <code>id</code>. <b>200:</b> запомните <code>stock_quantity</code> до оплаты.</li>
+          <li><a data-operation>POST /api/orders</a> Подставьте выбранные ID и количество не больше остатка. <b>201:</b> сохраните <code>order_id</code>; статус <code>new</code>.
+            <pre><code>{
+  "user_id": null,
+  "items": [{"product_id": null, "quantity": 1}]
+}</code></pre>
+          </li>
+          <li><a data-operation>GET /api/orders/{id}</a> Подставьте <code>order_id</code> в <code>id</code>. <b>200:</b> проверьте состав <code>items</code> и итог <code>total</code>.</li>
+          <li><a data-operation>POST /api/orders/{id}/pay</a> Используйте тот же <code>id</code> и укажите способ оплаты. <b>200:</b> <code>status: paid</code>.
+            <pre><code>{"method": "card"}</code></pre>
+          </li>
+          <li><a data-operation>GET /api/orders/{id}</a> С тем же <code>id</code> убедитесь, что сохранился статус <code>paid</code> (<b>200</b>).</li>
+          <li><a data-operation>GET /api/payments</a> Укажите <code>order_id</code>. <b>200:</b> один платёж на сумму <code>total</code> заказа.</li>
+          <li><a data-operation>GET /api/products/{id}</a> Подставьте исходный <code>product_id</code>. <b>200:</b> остаток уменьшился на купленное количество.</li>
+        </ol>
+      </details>
+
+      <details>
+        <summary>4. Конфликт бронирований</summary>
+        <ol>
+          <li><a data-operation>POST /api/reservations</a> Выберите активного пользователя и свободное место на новый будущий интервал по шагам 1–3 сценария бронирования. <b>201:</b> сохраните <code>reservation_id</code> и пока не отменяйте бронь.
+            <pre><code data-booking-example></code></pre>
+          </li>
+          <li><a data-operation>POST /api/reservations</a> Отправьте тот же JSON повторно: то же место и тот же интервал гарантируют пересечение. <b>409 Conflict:</b> вторая бронь не создана.</li>
+          <li><a data-operation>POST /api/reservations/{id}/cancel</a> Отмените первую бронь по её <code>id</code>, без тела запроса. <b>200:</b> <code>status: cancelled</code>.</li>
+        </ol>
+        <p>PostgreSQL через <code>EXCLUDE USING gist</code> запрещает пересечение интервалов <code>[начало, конец)</code> подтверждённых броней на одном месте, даже при одновременных запросах. Соседние интервалы с общей границей не пересекаются.</p>
+      </details>
+
+      <details>
+        <summary>5. Откат транзакции при оплате</summary>
+        <ol>
+          <li><a data-operation>GET /api/users</a> Укажите <code>status=active</code>. <b>200:</b> выберите <code>user_id</code>.</li>
+          <li><a data-operation>GET /api/products</a> Укажите <code>is_active=true</code>. <b>200:</b> выберите два товара: первый с положительным остатком и меньшим <code>product_id</code>, чем у второго.</li>
+          <li><a data-operation>GET /api/products/{id}</a> Для обоих <code>product_id</code> запишите <code>stock_quantity</code> (<b>200</b>).</li>
+          <li><a data-operation>POST /api/orders</a> Возьмите одну единицу первого товара, для второго подставьте его остаток плюс один. <b>201:</b> сохраните <code>order_id</code>; наличие проверяется при оплате.
+            <pre><code>{
+  "user_id": null,
+  "items": [
+    {"product_id": null, "quantity": 1},
+    {"product_id": null, "quantity": null}
+  ]
+}</code></pre>
+          </li>
+          <li><a data-operation>POST /api/orders/{id}/pay</a> Подставьте <code>order_id</code> в <code>id</code>. <b>409 Conflict:</b> товара недостаточно.
+            <pre><code>{"method": "card"}</code></pre>
+          </li>
+          <li><a data-operation>GET /api/orders/{id}</a> Укажите тот же <code>id</code>. <b>200:</b> <code>status: new</code>.</li>
+          <li><a data-operation>GET /api/products/{id}</a> Повторите для обоих <code>product_id</code>. <b>200:</b> оба остатка не изменились, даже у товара, который обрабатывался первым.</li>
+          <li><a data-operation>GET /api/payments</a> Укажите <code>order_id</code>. <b>200:</b> пустой список <code>[]</code>.</li>
+        </ol>
+        <p>Списание, смена статуса и запись платежа выполняются в одной транзакции. При ошибке PostgreSQL откатывает все изменения оплаты, но ранее созданный заказ остаётся.</p>
+      </details>
+
+      <details>
+        <summary>6. Аналитические отчёты</summary>
+        <p>Для первых двух отчётов заполните <code>from</code> и <code>to</code> в RFC3339 с часовым поясом. Период должен включать существующие сессии и не превышать 366 дней.</p>
+        <ol>
+          <li><a data-operation>GET /api/reports/zone-utilization</a> Укажите <code>from</code> и <code>to</code>. <b>200:</b> занятые минуты <code>occupied_minutes</code>, доступная ёмкость <code>capacity_minutes</code> и доля загрузки <code>utilization_percent</code> по зонам.</li>
+          <li><a data-operation>GET /api/reports/tariff-usage</a> Укажите тот же период. <b>200:</b> рейтинг <code>rank</code> по числу запущенных сессий <code>session_count</code> и доля каждого тарифа <code>share_percent</code>.</li>
+          <li><a data-operation>GET /api/reports/daily-revenue</a> При необходимости задайте <code>from</code> и/или <code>to</code> (даты включительно, <code>YYYY-MM-DD</code>), <code>source</code> (<code>session</code> или <code>order</code>), <code>limit</code> и <code>offset</code>. <b>200:</b> выручка <code>revenue</code> по московским календарным дням и источникам.</li>
+        </ol>
+        <p>Выручка читается из материализованного представления <code>mv_daily_revenue</code>. Демо-наполнение обновляет снимок; после новых оплат владелец БД может обновить его командой <code>REFRESH MATERIALIZED VIEW mv_daily_revenue;</code>. В API такой операции нет, поэтому новый платёж не появится в отчёте до обновления.</p>
+      </details>
+    </section>
+  </template>
   <div id="swagger-ui"></div>
   <script src="./swagger-ui/swagger-ui-bundle.js"></script>
   <script src="./swagger-initializer.js"></script>
