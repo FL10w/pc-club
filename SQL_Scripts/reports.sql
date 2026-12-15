@@ -26,10 +26,10 @@ WITH clipped AS (
            range_agg(tstzrange(starts_at,ends_at,'[)')) AS occupied
     FROM clipped WHERE ends_at > starts_at GROUP BY place_id
 ), place_usage AS (
-    SELECT r.place_id,r.session_count,
-           SUM(EXTRACT(EPOCH FROM (upper(part)-lower(part)))) AS occupied_seconds
-    FROM ranges r CROSS JOIN LATERAL unnest(r.occupied) part
-    GROUP BY r.place_id,r.session_count
+    SELECT place_id, session_count,
+           (SELECT SUM(EXTRACT(EPOCH FROM upper(part) - lower(part)))
+            FROM unnest(occupied) AS part) AS occupied_seconds
+    FROM ranges
 ), zone_totals AS (
     SELECT z.zone_id,z.name AS zone_name,COUNT(p.place_id)::bigint AS place_count,
            COALESCE(SUM(u.session_count),0)::bigint AS session_count,
@@ -54,19 +54,19 @@ RETURNS TABLE (
 )
 LANGUAGE sql STABLE
 BEGIN ATOMIC
-WITH usage AS (
-    SELECT tariff_id,COUNT(*)::bigint AS session_count,COUNT(DISTINCT user_id)::bigint AS unique_users,
-           COUNT(*) FILTER (WHERE status='completed')::bigint AS completed,
-           COUNT(*) FILTER (WHERE status='active')::bigint AS active,
-           SUM(duration_minutes)::bigint AS booked_minutes,AVG(duration_minutes) AS average_booked_minutes
-    FROM public.sessions WHERE started_at >= p_from AND started_at < p_to GROUP BY tariff_id
-), totals AS (
-    SELECT t.tariff_id,t.zone_id,z.name AS zone_name,t.name AS tariff_name,
-           COALESCE(u.session_count,0) AS session_count,COALESCE(u.unique_users,0) AS unique_users,
-           COALESCE(u.completed,0) AS completed,COALESCE(u.active,0) AS active,
-           COALESCE(u.booked_minutes,0) AS booked_minutes,
-           u.average_booked_minutes
-    FROM public.tariffs t JOIN public.zones z ON z.zone_id=t.zone_id LEFT JOIN usage u ON u.tariff_id=t.tariff_id
+WITH totals AS (
+    SELECT t.tariff_id, t.zone_id, z.name AS zone_name, t.name AS tariff_name,
+           count(s.session_id) AS session_count,
+           count(DISTINCT s.user_id) AS unique_users,
+           count(*) FILTER (WHERE s.status = 'completed') AS completed,
+           count(*) FILTER (WHERE s.status = 'active') AS active,
+           coalesce(sum(s.duration_minutes), 0) AS booked_minutes,
+           avg(s.duration_minutes) AS average_booked_minutes
+    FROM public.tariffs t
+    JOIN public.zones z ON z.zone_id = t.zone_id
+    LEFT JOIN public.sessions s ON s.tariff_id = t.tariff_id
+        AND s.started_at >= p_from AND s.started_at < p_to
+    GROUP BY t.tariff_id, t.zone_id, z.name, t.name
 )
 SELECT DENSE_RANK() OVER (ORDER BY session_count DESC)::bigint,
        tariff_id,zone_id,zone_name,tariff_name,session_count,unique_users,completed,active,

@@ -45,5 +45,5 @@ docker compose exec app /app/import-products /app/data/products.csv
 
 - [План защиты и соответствие ТЗ](docs/defense-guide.md)
 - [ER-диаграмма и правила модели](docs/database-design.md)
-- [Планы запросов и нагрузочные тесты k6](docs/performance.md). Быстрый показ: `bash benchmark/run.sh spike`.
+- [Планы запросов и поиск точки насыщения API](docs/performance.md). Запуск: `bash benchmark/run.sh`.
 - [Индивидуальный вклад](docs/contributions.md)

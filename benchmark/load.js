@@ -2,30 +2,19 @@ import http from 'k6/http';
 import { check } from 'k6';
 import exec from 'k6/execution';
 
-const profiles = {
-  load: [[100, 60]],
-  stress: [[50, 15], [100, 30], [250, 30], [500, 30], [750, 30], [1000, 30], [1500, 30], [50, 30]],
-  spike: [[50, 15], [1500, 15], [50, 30]],
-};
-const stages = profiles[__ENV.PROFILE];
-if (!Array.isArray(stages)) throw new Error('Expected load, stress or spike');
-
+const clients = [1, 2, 4, 8, 16, 32, 64, 128];
+const seconds = 15;
 const scenarios = {};
 const thresholds = {};
-let start = 0;
-for (const [i, [rate, seconds]] of stages.entries()) {
-  const name = `step${i + 1}_${rate}rps`;
+for (const [i, vus] of clients.entries()) {
+  const name = `clients_${vus}`;
   scenarios[name] = {
-    executor: 'constant-arrival-rate', rate, timeUnit: '1s',
-    startTime: `${start}s`, duration: `${seconds}s`, gracefulStop: '4s',
-    preAllocatedVUs: Math.max(12, Math.ceil(rate / 12)),
+    executor: 'constant-vus', vus, startTime: `${i * seconds}s`,
+    duration: `${seconds}s`, gracefulStop: '4s',
   };
-  start += seconds;
   const tag = `{scenario:${name}}`;
   thresholds['http_req_duration' + tag] = ['p(95)<200', 'p(99)<500'];
-  thresholds['http_req_failed' + tag] = ['rate<0.01'];
   thresholds['checks' + tag] = ['rate==1'];
-  thresholds['dropped_iterations' + tag] = ['count==0'];
   thresholds['http_reqs' + tag] = ['count>0'];
 }
 export const options = {
@@ -56,4 +45,18 @@ export default function () {
       }
     },
   });
+}
+
+export function handleSummary({ metrics }) {
+  const lines = ['clients,requests,rps,p95_ms,p99_ms,failed_checks'];
+  for (const vus of clients) {
+    const tag = `{scenario:clients_${vus}}`;
+    const count = metrics['http_reqs' + tag].values.count;
+    const latency = metrics['http_req_duration' + tag].values;
+    const errors = metrics['checks' + tag].values.fails;
+    lines.push([vus, count, (count / seconds).toFixed(1), latency['p(95)'].toFixed(2),
+      latency['p(99)'].toFixed(2), errors].join(','));
+  }
+  const table = lines.join('\n') + '\n';
+  return { stdout: table, 'benchmark/results/saturation.csv': table };
 }

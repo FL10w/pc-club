@@ -11,8 +11,10 @@ BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' THEN
         RAISE EXCEPTION 'booking and session operations require READ COMMITTED' USING ERRCODE = '22023';
     END IF;
-    SELECT z.zone_id INTO STRICT v_zone FROM zones z
-    JOIN places p USING (zone_id) WHERE p.place_id = p_place FOR NO KEY UPDATE OF z;
+    SELECT z.zone_id INTO STRICT v_zone
+    FROM zones z JOIN places p USING (zone_id)
+    WHERE p.place_id = p_place
+    FOR NO KEY UPDATE OF z;
     RETURN v_zone;
 END;
 $$;
@@ -26,20 +28,22 @@ BEGIN
         PERFORM 1 FROM zones WHERE zone_id = p.zone_id FOR NO KEY UPDATE;
         INSERT INTO places(zone_id, place_number, status)
         VALUES (p.zone_id, p.place_number, coalesce(p.status, 'active')) RETURNING * INTO p;
-    ELSE
-        PERFORM lock_place_zone(p_id);
-        IF p_changes IS NULL THEN
-            DELETE FROM places WHERE place_id = p_id RETURNING * INTO STRICT p;
-        ELSE
-            SELECT * INTO STRICT p FROM places WHERE place_id = p_id;
-            IF p_changes ? 'zone_id' AND (p_changes->>'zone_id')::bigint IS DISTINCT FROM p.zone_id THEN
-                RAISE EXCEPTION 'place zone cannot change' USING ERRCODE='22023';
-            END IF;
-            p := jsonb_populate_record(p, p_changes);
-            UPDATE places SET place_number = p.place_number, status = p.status
-            WHERE place_id = p_id RETURNING * INTO p;
-        END IF;
+        RETURN p;
     END IF;
+
+    PERFORM lock_place_zone(p_id);
+    IF p_changes IS NULL THEN
+        DELETE FROM places WHERE place_id = p_id RETURNING * INTO STRICT p;
+        RETURN p;
+    END IF;
+
+    SELECT * INTO STRICT p FROM places WHERE place_id = p_id;
+    IF p_changes ? 'zone_id' AND (p_changes->>'zone_id')::bigint IS DISTINCT FROM p.zone_id THEN
+        RAISE EXCEPTION 'place zone cannot change' USING ERRCODE='22023';
+    END IF;
+    p := jsonb_populate_record(p, p_changes);
+    UPDATE places SET place_number = p.place_number, status = p.status
+    WHERE place_id = p_id RETURNING * INTO p;
     RETURN p;
 END;
 $$;
@@ -74,10 +78,12 @@ BEGIN
         RAISE EXCEPTION 'active user required' USING ERRCODE='23514';
     END IF;
     IF NOT EXISTS (
-        SELECT FROM places p JOIN zones z USING (zone_id) WHERE p.place_id=p_place
-        AND p.status='active' AND z.is_active
-        AND NOT EXISTS (SELECT FROM sessions s WHERE s.place_id=p_place AND s.status='active'
-                        AND s.started_at < p_end AND s.planned_end_at > p_start)
+        SELECT FROM places p JOIN zones z USING (zone_id)
+        WHERE p.place_id = p_place AND p.status = 'active' AND z.is_active
+    ) OR EXISTS (
+        SELECT FROM sessions
+        WHERE place_id = p_place AND status = 'active'
+          AND started_at < p_end AND planned_end_at > p_start
     ) THEN
         RAISE EXCEPTION 'place unavailable' USING ERRCODE='23P01';
     END IF;
@@ -92,7 +98,7 @@ RETURNS reservations LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE r reservations;
 BEGIN
-    SELECT * INTO STRICT r FROM reservations WHERE reservation_id=p_id;
+    SELECT place_id INTO STRICT r.place_id FROM reservations WHERE reservation_id=p_id;
     PERFORM lock_place_zone(r.place_id);
     UPDATE reservations SET status='cancelled' WHERE reservation_id=p_id AND status='confirmed'
     RETURNING * INTO r;
@@ -105,7 +111,9 @@ $$;
 
 CREATE OR REPLACE FUNCTION prepare_session() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp AS $$
-DECLARE q record; r reservations;
+DECLARE
+    price record;
+    booking reservations;
 BEGIN
     PERFORM lock_place_zone(NEW.place_id);
     PERFORM 1 FROM users WHERE user_id=NEW.user_id AND status='active' FOR SHARE;
@@ -113,21 +121,24 @@ BEGIN
         RAISE EXCEPTION 'active user required' USING ERRCODE='23514';
     END IF;
     NEW.started_at := clock_timestamp();
-    SELECT * INTO q FROM calculate_session_price(NEW.place_id,NEW.tariff_id,NEW.started_at);
+    SELECT * INTO price FROM calculate_session_price(NEW.place_id, NEW.tariff_id, NEW.started_at);
     IF NOT FOUND THEN
         RAISE EXCEPTION 'active tariff in the place zone required' USING ERRCODE='23514';
     END IF;
-    NEW.duration_minutes := q.duration_minutes;
-    NEW.planned_end_at := NEW.started_at + make_interval(mins => q.duration_minutes);
-    NEW.base_price := q.base_price;
-    NEW.total_price := q.total_price;
-    NEW.time_multiplier := q.time_multiplier;
-    NEW.occupancy_multiplier := q.occupancy_multiplier;
-    NEW.zone_load_percent := q.zone_load_percent;
+
+    NEW.duration_minutes := price.duration_minutes;
+    NEW.planned_end_at := NEW.started_at + make_interval(mins => price.duration_minutes);
+    NEW.base_price := price.base_price;
+    NEW.time_multiplier := price.time_multiplier;
+    NEW.occupancy_multiplier := price.occupancy_multiplier;
+    NEW.zone_load_percent := price.zone_load_percent;
+    NEW.total_price := price.total_price;
+
     IF NEW.reservation_id IS NOT NULL THEN
-        SELECT * INTO STRICT r FROM reservations WHERE reservation_id=NEW.reservation_id;
-        IF r.status <> 'confirmed' OR r.user_id <> NEW.user_id OR r.place_id <> NEW.place_id
-            OR NEW.started_at < r.starts_at OR NEW.planned_end_at > r.ends_at THEN
+        SELECT * INTO STRICT booking FROM reservations WHERE reservation_id = NEW.reservation_id;
+        IF booking.status <> 'confirmed'
+            OR booking.user_id <> NEW.user_id OR booking.place_id <> NEW.place_id
+            OR NEW.started_at < booking.starts_at OR NEW.planned_end_at > booking.ends_at THEN
             RAISE EXCEPTION 'session must fit its confirmed booking' USING ERRCODE='23P01';
         END IF;
     END IF;
@@ -165,7 +176,7 @@ CREATE OR REPLACE FUNCTION finish_session(p_id bigint) RETURNS sessions LANGUAGE
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE s sessions;
 BEGIN
-    SELECT * INTO STRICT s FROM sessions WHERE session_id=p_id;
+    SELECT place_id INTO STRICT s.place_id FROM sessions WHERE session_id=p_id;
     PERFORM lock_place_zone(s.place_id);
     UPDATE sessions SET status='completed', ended_at=clock_timestamp()
     WHERE session_id=p_id AND status='active' RETURNING * INTO s;
@@ -187,7 +198,7 @@ BEGIN
     END IF;
     PERFORM 1 FROM users WHERE user_id=p_user AND status='active' FOR SHARE;
     IF NOT FOUND OR (p_session IS NOT NULL AND NOT EXISTS (
-        SELECT FROM sessions WHERE session_id=p_session AND user_id=p_user
+        SELECT FROM sessions WHERE session_id = p_session AND user_id = p_user
     )) THEN
         RAISE EXCEPTION 'invalid customer or session' USING ERRCODE='23514';
     END IF;
@@ -207,9 +218,11 @@ $$;
 
 CREATE OR REPLACE FUNCTION debit_order_stock() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp AS $$
-DECLARE item order_items;
+DECLARE item record;
 BEGIN
-    FOR item IN SELECT * FROM order_items WHERE order_id=NEW.order_id ORDER BY product_id LOOP
+    FOR item IN
+        SELECT product_id, quantity FROM order_items WHERE order_id = NEW.order_id ORDER BY product_id
+    LOOP
         UPDATE products SET stock_quantity=stock_quantity-item.quantity
         WHERE product_id=item.product_id AND stock_quantity>=item.quantity AND is_active;
         IF NOT FOUND THEN
@@ -239,7 +252,7 @@ CREATE OR REPLACE FUNCTION pay_order(p_id bigint, p_method text) RETURNS food_or
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE o food_orders; v_total numeric;
 BEGIN
-    SELECT * INTO STRICT o FROM food_orders WHERE order_id=p_id FOR UPDATE;
+    SELECT status INTO STRICT o.status FROM food_orders WHERE order_id=p_id FOR UPDATE;
     SELECT total INTO v_total FROM v_order_totals WHERE order_id=p_id AND item_count>0;
     IF o.status <> 'new' OR NOT FOUND THEN
         RAISE EXCEPTION 'order is not payable' USING ERRCODE='23P01';
@@ -256,7 +269,7 @@ CREATE OR REPLACE FUNCTION cancel_order(p_id bigint) RETURNS food_orders
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE o food_orders;
 BEGIN
-    SELECT * INTO STRICT o FROM food_orders WHERE order_id=p_id FOR UPDATE;
+    SELECT status INTO STRICT o.status FROM food_orders WHERE order_id=p_id FOR UPDATE;
     IF o.status <> 'new' THEN
         RAISE EXCEPTION 'only new orders can be cancelled' USING ERRCODE='23P01';
     END IF;
