@@ -16,7 +16,6 @@ SELECT 'player'||g,'player'||g||'@example.test' FROM generate_series(1,50) g;
 INSERT INTO products(sku,name,category,price,stock_quantity) VALUES
     ('WATER','Вода','Напитки',70,500),('COLA','Кола','Напитки',110,500),('CHIPS','Чипсы','Снеки',130,500);
 
--- Historical events are spaced three hours apart and preserve their original amounts.
 CREATE TEMP TABLE history ON COMMIT DROP AS
 SELECT p.place_id,u.user_id,t.tariff_id,t.price,
        date_trunc('day',now())-interval '31 days'+g*interval '3 hours' AS starts_at, g

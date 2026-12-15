@@ -67,7 +67,6 @@ function DemoScenarios({ React, getSystem }) {
     statePlugins: {
       layout: {
         wrapActions: {
-          // The bundled parser treats underscores in generated IDs as spaces and may scroll before mount.
           parseDeepLinkHash: (original, { layoutActions }) => hash => {
             const target = /^#\/([\w-]+)\/([\w-]+)$/.exec(hash);
             if (!target) return original(hash);

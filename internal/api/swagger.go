@@ -10,8 +10,6 @@ import (
 //go:embed swagger/openapi.json swagger/index.html swagger/swagger-initializer.js swagger/swagger-ui/*
 var docsFiles embed.FS
 
-// registerDocsRoutes serves an offline-capable Swagger UI and its same-origin
-// OpenAPI document from the executable, independently of the working directory.
 func registerDocsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /swagger", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/swagger/", http.StatusMovedPermanently)

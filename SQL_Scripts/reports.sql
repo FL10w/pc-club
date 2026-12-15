@@ -8,11 +8,6 @@ SELECT day, source, count(*) AS payment_count, sum(amount) AS revenue
 FROM v_payment_revenue GROUP BY day, source;
 CREATE UNIQUE INDEX daily_revenue_key ON mv_daily_revenue(day,source);
 
--- Install after the base schema. See queries.sql for psql examples.
--- Callers order and paginate the complete results, after ranks and trends are computed.
-
--- Current registered places define installed capacity. Unioning clipped session
--- intervals per place prevents double counting overlapping historical sessions.
 CREATE OR REPLACE FUNCTION public.report_zone_utilization(p_from timestamptz, p_to timestamptz)
 RETURNS TABLE (
     rank bigint, zone_id bigint, zone_name varchar, place_count bigint,
@@ -50,7 +45,6 @@ SELECT DENSE_RANK() OVER (ORDER BY COALESCE(occupied_seconds/NULLIF(capacity_sec
 FROM zone_totals;
 END;
 
--- Session starts by tariff; saved duration, distinct players, rank and share.
 CREATE OR REPLACE FUNCTION public.report_tariff_usage(p_from timestamptz, p_to timestamptz)
 RETURNS TABLE (
     rank bigint, tariff_id bigint, zone_id bigint, zone_name varchar, tariff_name varchar,

@@ -1,7 +1,6 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \if :{?upgrade_booking}
--- Existing coursework-simple database, with the application stopped.
 LOCK TABLE reservations IN ACCESS EXCLUSIVE MODE;
 UPDATE reservations SET status='confirmed' WHERE status='pending';
 ALTER TABLE reservations

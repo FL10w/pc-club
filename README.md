@@ -23,16 +23,19 @@ docker compose exec db psql -X -U pcclub_owner -d pcclub -v upgrade_booking=1 -f
 docker compose up --build --wait
 ```
 
+При запуске без Docker приложение читает параметры подключения из `DATABASE_URL` или стандартных переменных `PG*`.
+
 ## Проверки и импорт
 
 На локальном демостенде:
 
 ```sh
-go test ./...
 docker compose exec db psql -X -U pcclub_owner -d pcclub -f /opt/pcclub/SQL_Scripts/checks.sql
 ```
 
-Для полной Go-проверки перед `go test ./...` задайте `PC_CLUB_TEST_URL` на отдельную БД с демоданными под ролью `pcclub_app`. Без этой переменной Go пропускает интеграционный тест. Интеграционный тест добавляет контрольные записи; `checks.sql` проверяет ограничения, откаты и три отчёта и откатывает свои изменения. Для ручного запуска Go читает параметры подключения из `DATABASE_URL` или стандартных переменных `PG*`.
+`checks.sql` проверяет CRUD товаров, ограничения, бизнес-операции, откаты и три отчёта. В конце скрипт откатывает изменения.
+
+Для загрузки товаров из CSV:
 
 ```sh
 docker compose exec app /app/import-products /app/data/products.csv
@@ -40,9 +43,7 @@ docker compose exec app /app/import-products /app/data/products.csv
 
 Импорт принимает CSV с заголовком `sku,name,category,price,stock_quantity`. Колонки идут в указанном порядке. Цена пишется через точку, остаток указывается целым неотрицательным числом. Весь файл проверяется перед записью. Если одна строка конфликтует с БД, откатывается вся загрузка.
 
-Для необязательного замера HTTP на локальном стенде выполните `k6 run tests/load/read.js`. Сценарий только читает данные; в сводке k6 есть RPS, p95 и доля ошибок. Если порт не `8080`, задайте локальный адрес через `BASE_URL`.
-
 - [План защиты и соответствие ТЗ](docs/defense-guide.md)
 - [ER-диаграмма и правила модели](docs/database-design.md)
-- [Планы запросов и замеры](docs/performance.md)
+- [Планы запросов и нагрузочные тесты k6](docs/performance.md). Быстрый показ: `bash benchmark/run.sh spike`.
 - [Индивидуальный вклад](docs/contributions.md)

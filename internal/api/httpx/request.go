@@ -18,7 +18,6 @@ func ID(w http.ResponseWriter, r *http.Request, resource string) (int64, bool) {
 	return id, true
 }
 
-// DecodeObject limits body size and accepts exactly one object.
 func DecodeObject(w http.ResponseWriter, r *http.Request, target any) error {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	var raw json.RawMessage

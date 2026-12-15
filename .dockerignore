@@ -1,14 +1,9 @@
 .git
 .env
 .env.*
-!.env.example
 bin
-coverage.out
-**/__pycache__
-**/*.pyc
 docs
 SQL_Scripts
-theory
-scripts
 deployment
 data
+benchmark

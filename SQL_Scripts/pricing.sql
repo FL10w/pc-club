@@ -1,6 +1,3 @@
-
--- Weekend takes precedence over the weekday bands. The busy factor is independent.
--- The candidate is counted. The ratio is compared before rounding for display.
 CREATE OR REPLACE FUNCTION calculate_session_price(p_place bigint, p_tariff bigint, p_start timestamptz)
 RETURNS TABLE (
     duration_minutes integer, base_price numeric, time_multiplier numeric,

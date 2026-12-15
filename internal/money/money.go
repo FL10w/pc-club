@@ -1,4 +1,3 @@
-// Package money validates input for PostgreSQL NUMERIC(12,2).
 package money
 
 import (
@@ -9,8 +8,6 @@ import (
 
 var ErrInvalidDecimal = errors.New("expected a non-negative NUMERIC(12,2) decimal")
 
-// ParseCents validates the original decimal text without first rounding it to
-// float64. Scientific notation and fractions longer than two digits are rejected.
 func ParseCents(value string) (int64, error) {
 	whole, fraction, dotted := strings.Cut(value, ".")
 	if whole == "" || len(whole) > 10 || (len(whole) > 1 && whole[0] == '0') ||

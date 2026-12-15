@@ -1,4 +1,3 @@
-// Package importer loads external files in one transaction after validating the complete batch.
 package importer
 
 import (
@@ -22,8 +21,6 @@ type Product struct {
 	StockQuantity              int
 }
 
-// Products validates the CSV and returns the number of rows committed.
-// A SKU conflict or database validation failure rolls back every row.
 func Products(ctx context.Context, db *pgxpool.Pool, source io.Reader) (int, error) {
 	inputs, err := ReadProducts(source)
 	if err != nil {

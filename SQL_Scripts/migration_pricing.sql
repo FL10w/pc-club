@@ -1,6 +1,3 @@
-
--- Apply in a transaction after schema.sql, including on a populated v1 database.
--- Old session amounts are unchanged. NULL means the old price has no breakdown.
 ALTER TABLE sessions
     ADD COLUMN time_multiplier numeric(5,2) CHECK (time_multiplier > 0),
     ADD COLUMN occupancy_multiplier numeric(5,2) CHECK (occupancy_multiplier > 0),

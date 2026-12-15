@@ -1,12 +1,20 @@
 \set ON_ERROR_STOP on
--- Isolated installed database. All control rows roll back.
 BEGIN;
+SET LOCAL plpgsql.check_asserts = on;
 DO $$
 DECLARE u bigint; z bigint; p bigint; t bigint; r bigint; s bigint; o bigint; x bigint; y bigint;
         booked_place bigint; booking_id bigint; booked_session bigint; saved_price numeric;
         historical_session bigint;
         quote record; actual numeric; n bigint;
 BEGIN
+    INSERT INTO products(sku,name,category,price) VALUES ('CRUD-CHECK','Вода','Напитки',50)
+    RETURNING product_id INTO x;
+    ASSERT (SELECT price FROM products WHERE product_id=x)=50;
+    UPDATE products SET price=60 WHERE product_id=x;
+    ASSERT (SELECT price FROM products WHERE product_id=x)=60;
+    DELETE FROM products WHERE product_id=x;
+    ASSERT NOT EXISTS (SELECT FROM products WHERE product_id=x);
+
     INSERT INTO users(username,email) VALUES('control','control@example.test') RETURNING user_id INTO u;
     INSERT INTO zones(name) VALUES ('Control') RETURNING zone_id INTO z;
     INSERT INTO places(zone_id,place_number)
@@ -130,7 +138,6 @@ BEGIN
     ASSERT (SELECT status FROM reservations WHERE reservation_id=booking_id)='completed';
     ASSERT EXISTS(SELECT FROM payments WHERE session_id=booked_session);
 
-    -- The single historical session gives all three reports a known result.
     INSERT INTO sessions(user_id,place_id,tariff_id,duration_minutes,started_at,planned_end_at,
                          ended_at,base_price,total_price,status)
     VALUES(u,p,t,60,'2020-01-02 00:10+03','2020-01-02 01:10+03','2020-01-02 01:10+03',100,100,'completed')

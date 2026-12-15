@@ -43,7 +43,6 @@ func pageValue(query url.Values, key string, fallback, minimum, maximum int) (in
 	return value, nil
 }
 
-// time.Parse also accepts non-RFC3339 forms such as a comma before fractions and +24:00.
 var timestampPattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 func ParseTimestamp(value string) (time.Time, error) {

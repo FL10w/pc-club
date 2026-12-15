@@ -1,12 +1,9 @@
--- Use the same sum for order details, payment and historical seed data.
 CREATE OR REPLACE VIEW v_order_totals AS
 SELECT o.order_id, o.user_id, o.status, coalesce(sum(i.quantity*i.unit_price),0) AS total,
        count(i.order_item_id) AS item_count
 FROM food_orders o LEFT JOIN order_items i USING(order_id)
 GROUP BY o.order_id;
 
--- Operations changing occupancy take the zone row first. The next SQL statement
--- in a VOLATILE function sees commits made while it was waiting (READ COMMITTED).
 CREATE OR REPLACE FUNCTION lock_place_zone(p_place bigint) RETURNS bigint
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE v_zone bigint;
@@ -76,7 +73,6 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'active user required' USING ERRCODE='23514';
     END IF;
-    -- EXCLUDE arbitrates competing bookings. This test covers sessions and place status.
     IF NOT EXISTS (
         SELECT FROM places p JOIN zones z USING (zone_id) WHERE p.place_id=p_place
         AND p.status='active' AND z.is_active
@@ -107,7 +103,6 @@ BEGIN
 END;
 $$;
 
--- The trigger takes the zone lock before validating and pricing a live session.
 CREATE OR REPLACE FUNCTION prepare_session() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE q record; r reservations;
@@ -210,8 +205,6 @@ BEGIN
 END;
 $$;
 
--- Lock products in ascending ID order. UPDATE rechecks stock after a competing
--- sale releases a row. Any exception rolls back even previously debited items.
 CREATE OR REPLACE FUNCTION debit_order_stock() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE item order_items;
@@ -272,7 +265,6 @@ BEGIN
 END;
 $$;
 
--- Both source tables have no secret columns. Audit stays in the same transaction.
 CREATE OR REPLACE FUNCTION record_change() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE before_row jsonb := to_jsonb(OLD); after_row jsonb := to_jsonb(NEW);
