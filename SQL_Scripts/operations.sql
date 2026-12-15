@@ -8,9 +8,6 @@ CREATE OR REPLACE FUNCTION lock_place_zone(p_place bigint) RETURNS bigint
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE v_zone bigint;
 BEGIN
-    IF current_setting('transaction_isolation') <> 'read committed' THEN
-        RAISE EXCEPTION 'booking and session operations require READ COMMITTED' USING ERRCODE = '22023';
-    END IF;
     SELECT z.zone_id INTO STRICT v_zone
     FROM zones z JOIN places p USING (zone_id)
     WHERE p.place_id = p_place
@@ -21,30 +18,32 @@ $$;
 
 CREATE OR REPLACE FUNCTION write_place(p_id bigint, p_changes jsonb) RETURNS places
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
-DECLARE p places;
+DECLARE
+    place places;
+    current_zone bigint;
 BEGIN
+    IF p_id IS NOT NULL THEN
+        current_zone := lock_place_zone(p_id);
+    END IF;
+
     IF p_id IS NULL THEN
-        p := jsonb_populate_record(NULL::places, p_changes);
-        PERFORM 1 FROM zones WHERE zone_id = p.zone_id FOR NO KEY UPDATE;
+        place := jsonb_populate_record(NULL::places, p_changes);
+        PERFORM 1 FROM zones WHERE zone_id = place.zone_id FOR NO KEY UPDATE;
         INSERT INTO places(zone_id, place_number, status)
-        VALUES (p.zone_id, p.place_number, coalesce(p.status, 'active')) RETURNING * INTO p;
-        RETURN p;
+        VALUES (place.zone_id, place.place_number, coalesce(place.status, 'active'))
+        RETURNING * INTO place;
+    ELSIF p_changes IS NULL THEN
+        DELETE FROM places WHERE place_id = p_id RETURNING * INTO STRICT place;
+    ELSE
+        IF p_changes ? 'zone_id' AND (p_changes->>'zone_id')::bigint IS DISTINCT FROM current_zone THEN
+            RAISE EXCEPTION 'place zone cannot change' USING ERRCODE='22023';
+        END IF;
+        SELECT * INTO STRICT place FROM places WHERE place_id = p_id;
+        place := jsonb_populate_record(place, p_changes);
+        UPDATE places SET place_number = place.place_number, status = place.status
+        WHERE place_id = p_id RETURNING * INTO place;
     END IF;
-
-    PERFORM lock_place_zone(p_id);
-    IF p_changes IS NULL THEN
-        DELETE FROM places WHERE place_id = p_id RETURNING * INTO STRICT p;
-        RETURN p;
-    END IF;
-
-    SELECT * INTO STRICT p FROM places WHERE place_id = p_id;
-    IF p_changes ? 'zone_id' AND (p_changes->>'zone_id')::bigint IS DISTINCT FROM p.zone_id THEN
-        RAISE EXCEPTION 'place zone cannot change' USING ERRCODE='22023';
-    END IF;
-    p := jsonb_populate_record(p, p_changes);
-    UPDATE places SET place_number = p.place_number, status = p.status
-    WHERE place_id = p_id RETURNING * INTO p;
-    RETURN p;
+    RETURN place;
 END;
 $$;
 
@@ -280,15 +279,28 @@ $$;
 
 CREATE OR REPLACE FUNCTION record_change() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp AS $$
-DECLARE before_row jsonb := to_jsonb(OLD); after_row jsonb := to_jsonb(NEW);
+DECLARE
+    changed_row record;
+    changed_id bigint;
 BEGIN
-    INSERT INTO audit_log(entity_name,entity_id,operation,old_data,new_data)
-    VALUES (TG_TABLE_NAME,(coalesce(after_row,before_row)->>TG_ARGV[0])::bigint,
-            TG_OP,before_row,after_row);
+    IF TG_OP = 'DELETE' THEN
+        changed_row := OLD;
+    ELSE
+        changed_row := NEW;
+    END IF;
+
+    IF TG_TABLE_NAME = 'reservations' THEN
+        changed_id := changed_row.reservation_id;
+    ELSE
+        changed_id := changed_row.payment_id;
+    END IF;
+
+    INSERT INTO audit_log(entity_name, entity_id, operation, old_data, new_data)
+    VALUES (TG_TABLE_NAME, changed_id, TG_OP, to_jsonb(OLD), to_jsonb(NEW));
     RETURN NULL;
 END;
 $$;
 CREATE OR REPLACE TRIGGER audit_booking AFTER INSERT OR UPDATE OR DELETE ON reservations
-FOR EACH ROW EXECUTE FUNCTION record_change('reservation_id');
+FOR EACH ROW EXECUTE FUNCTION record_change();
 CREATE OR REPLACE TRIGGER audit_payment AFTER INSERT OR UPDATE OR DELETE ON payments
-FOR EACH ROW EXECUTE FUNCTION record_change('payment_id');
+FOR EACH ROW EXECUTE FUNCTION record_change();
